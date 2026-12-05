@@ -72,6 +72,7 @@ async def add_cors_headers(request: Request, call_next):
 
 # Database setup
 DB_PATH = "quiz_database.db"
+FRONTEND_INDEX = Path(__file__).resolve().parents[1] / "frontend" / "build" / "index.html"
 
 # Create images directory if it doesn't exist
 IMAGES_DIR = Path("images")
@@ -496,6 +497,14 @@ REASONING: Same list items in different order with minor spelling variations"""
 @app.get("/")
 def root():
     return {"message": "Quiz API is running!"}
+
+
+@app.get("/host/{quiz_id}/control", include_in_schema=False)
+def host_control_page():
+    if not FRONTEND_INDEX.is_file():
+        raise HTTPException(status_code=404, detail="Frontend build not found")
+    return FileResponse(FRONTEND_INDEX, headers={"Cache-Control": "no-cache"})
+
 
 # Authentication Endpoints
 @app.post("/api/auth/register")

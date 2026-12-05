@@ -147,6 +147,16 @@ class TeamDrawTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.client.put(presentation, json={"day_number": None}, headers=self.host)).json(),
                          {"day_number": None, "revision": 3})
 
+    async def test_host_control_link_serves_the_frontend(self):
+        frontend_index = Path(self.scratch.name) / "host-control-index.html"
+        frontend_index.write_text('<!doctype html><div id="root"></div>', encoding="utf-8")
+        with patch.object(self.main, "FRONTEND_INDEX", frontend_index):
+            page = await self.client.get("/host/example/control")
+        self.assertEqual(page.status_code, 200, page.text)
+        self.assertTrue(page.headers["content-type"].startswith("text/html"))
+        self.assertEqual(page.headers["cache-control"], "no-cache")
+        self.assertIn('<div id="root"></div>', page.text)
+
     async def test_full_draw_claim_and_team_answers(self):
         quiz = await self.create_quiz()
         quiz_id = quiz["quiz_id"]

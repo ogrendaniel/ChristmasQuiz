@@ -117,7 +117,7 @@ def bundle(path):
     return match.group().decode("ascii")
 
 root_bundle = bundle("/")
-if bundle("/join/example") != root_bundle or not get(root_bundle):
+if any(bundle(path) != root_bundle for path in ("/join/example", "/host/example/control")) or not get(root_bundle):
     raise SystemExit("Loopback frontend routes returned inconsistent bundles")
 if not isinstance(json.loads(get("/api/images")).get("images"), list):
     raise SystemExit("Loopback /api/images did not return an images array")
@@ -141,7 +141,7 @@ Write-Output "Ubuntu is serving commit $Commit on 127.0.0.1:8000."
 
 try {
     $requestOptions = @{ TimeoutSec = 12; MaximumRedirection = 0; UseBasicParsing = $true }
-    foreach ($path in '/', '/join/example') {
+    foreach ($path in '/', '/join/example', '/host/example/control') {
         $page = Invoke-WebRequest @requestOptions -Uri ($release.origin + $path)
         if ($page.StatusCode -ne 200 -or -not $page.Content.Contains($release.bundle)) {
             throw "Public route $path did not serve the expected bundle $($release.bundle)."
@@ -159,4 +159,4 @@ try {
 } catch {
     throw "Public verification failed at $($release.origin). $($_.Exception.Message)"
 }
-Write-Output "Verified public frontend, join route, and backend at $($release.origin) for $Commit."
+Write-Output "Verified public frontend, join route, host controls, and backend at $($release.origin) for $Commit."
