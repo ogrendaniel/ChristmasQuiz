@@ -39,6 +39,25 @@
   font: 400 clamp(0.72rem, 1.5vw, 1.1rem) / 1 Georgia, serif;
 }
 
+.calendar-host-link {
+  grid-column: 1;
+  width: fit-content;
+  min-height: 42px;
+  display: inline-flex;
+  align-items: center;
+  padding: 6px 12px;
+  border: 1px solid #9f8054;
+  border-radius: 4px;
+  color: #fff0d3;
+  background: #202e2e;
+  font-size: 0.83rem;
+  text-decoration: none;
+}
+
+.calendar-host-link:hover {
+  text-decoration: underline;
+}
+
 .calendar-leaderboard {
   position: relative;
   justify-self: end;
@@ -503,6 +522,11 @@
   .calendar-leaderboard ol {
     right: 50%;
     transform: translateX(50%);
+  }
+
+  .question-toolbar .calendar-leaderboard ol {
+    right: 0;
+    transform: none;
   }
 
   .calendar-leaderboard summary {

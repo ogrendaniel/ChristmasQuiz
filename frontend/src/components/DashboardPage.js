@@ -177,6 +177,8 @@ function DashboardPage({ userData, onCreateQuiz, onNavigateToQuestions, onNaviga
                     </div>
                     <div className="quiz-questions">
                       {quiz.question_set_name}
+                      {' · '}<a href={`/host/${quiz.quiz_id}`}>{quiz.started ? 'Display' : 'Waiting room'}</a>
+                      {' · '}<a href={`/host/${quiz.quiz_id}/control`}>Host controls</a>
                     </div>
                   </div>
                 ))}

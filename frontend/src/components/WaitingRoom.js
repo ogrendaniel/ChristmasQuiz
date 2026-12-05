@@ -155,6 +155,10 @@ function WaitingRoom({ quizData, onStartQuiz }) {
         <h1>Christmas Quiz</h1>
         <span aria-hidden="true">✦</span>
       </header>
+      <div className="lobby-modes">
+        <a className="lobby-button lobby-host-link" href={'/host/' + quizData.quiz_id + '/control'}
+          target="_blank" rel="noopener noreferrer">Host controls</a>
+      </div>
       {canChooseMode && (
         <div className="lobby-modes" role="group" aria-label="Quiz signup mode">
           <button type="button" className="lobby-button" aria-pressed={!teamMode} disabled={pending}

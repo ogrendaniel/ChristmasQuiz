@@ -4,7 +4,7 @@ from fastapi.responses import Response
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse
-from pydantic import BaseModel, EmailStr, field_validator
+from pydantic import BaseModel, EmailStr, Field, field_validator
 from typing import List, Optional
 from contextlib import closing
 from urllib.parse import urlsplit
@@ -19,7 +19,7 @@ import jwt
 import ollama
 import re
 from pathlib import Path
-from answer_validator import validate_answer, get_validation_rule, ValidationRule
+from answer_validator import validate_answer, get_validation_rule, matches_configured_answer
 from team_draw import init_team_tables, load_draw, everyone_joined, require_team_device, team_router
 
 # Load environment variables from .env file
@@ -218,12 +218,22 @@ def init_db():
         )
     """)
 
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS quiz_presentation (
+            quiz_id TEXT PRIMARY KEY REFERENCES quizzes(id) ON DELETE CASCADE,
+            day_number INTEGER,
+            revision INTEGER NOT NULL
+        )
+    """)
+
     init_team_tables(cursor)
 
     for table in ("questions", "custom_questions"):
-        cursor.execute(f"PRAGMA table_info({table})")
-        if not any(column[1] == "video_url" for column in cursor.fetchall()):
+        columns = {column[1] for column in cursor.execute(f"PRAGMA table_info({table})")}
+        if "video_url" not in columns:
             cursor.execute(f"ALTER TABLE {table} ADD COLUMN video_url TEXT")
+        if "intro_text" not in columns:
+            cursor.execute(f"ALTER TABLE {table} ADD COLUMN intro_text TEXT")
 
     # Rounds that already had answers were visible before host-controlled reveals.
     cursor.execute("""
@@ -302,6 +312,7 @@ class Question(BaseModel):
     image_4: Optional[str] = None
     image_5: Optional[str] = None
     video_url: Optional[str] = None
+    intro_text: Optional[str] = None
 
     @field_validator("video_url")
     @classmethod
@@ -321,6 +332,10 @@ class AnswerSubmission(BaseModel):
     player_id: str
     quiz_id: str
     answer: str
+
+
+class PresentationUpdate(BaseModel):
+    day_number: Optional[int] = Field(ge=1, le=24)
 
 # Helper Functions
 def hash_password(password: str) -> str:
@@ -387,7 +402,7 @@ def check_answer_with_ai(player_answer: str, correct_answer: str, day_number: in
                 }
             
     # Fallback: check for exact match (fast path)
-    is_exact = player_answer.strip().lower() == correct_answer.strip().lower()
+    is_exact = matches_configured_answer(player_answer, correct_answer)
     if is_exact:
         return {
             "is_match": True,
@@ -471,7 +486,6 @@ REASONING: Same list items in different order with minor spelling variations"""
     except Exception as e:
         logger.warning("Ollama answer check failed (%s). Using exact matching.", type(e).__name__)
         # Fallback to exact match on error
-        is_exact = player_answer.strip().lower() == correct_answer.strip().lower()
         return {
             "is_match": is_exact,
             "confidence": 100 if is_exact else 0,
@@ -987,10 +1001,11 @@ def create_custom_question(set_id: str, question: Question, user_data: dict = De
     try:
         cursor.execute("""
             INSERT INTO custom_questions 
-            (question_set_id, day_number, question_text, correct_answer, image_1, image_2, image_3, image_4, image_5, video_url)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            (question_set_id, day_number, question_text, correct_answer, image_1, image_2, image_3, image_4, image_5, video_url, intro_text)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """, (set_id, question.day_number, question.question_text, question.correct_answer,
-              question.image_1, question.image_2, question.image_3, question.image_4, question.image_5, question.video_url))
+              question.image_1, question.image_2, question.image_3, question.image_4, question.image_5,
+              question.video_url, question.intro_text))
         
         conn.commit()
         question_id = cursor.lastrowid
@@ -1023,7 +1038,7 @@ def get_custom_questions(set_id: str, request: Request, user_data: dict = Depend
         )
     
     cursor.execute("""
-        SELECT id, day_number, question_text, correct_answer, image_1, image_2, image_3, image_4, image_5, video_url
+        SELECT id, day_number, question_text, correct_answer, image_1, image_2, image_3, image_4, image_5, video_url, intro_text
         FROM custom_questions
         WHERE question_set_id = ?
         ORDER BY day_number
@@ -1044,6 +1059,7 @@ def get_custom_questions(set_id: str, request: Request, user_data: dict = Depend
             "image_4": row[7],
             "image_5": row[8],
             "video_url": row[9],
+            "intro_text": row[10],
             "images": [get_full_image_url(img, request) for img in [row[4], row[5], row[6], row[7], row[8]] if img]
         }
         for row in rows
@@ -1087,7 +1103,8 @@ def update_custom_question(set_id: str, day_number: int, data: Question, user_da
         UPDATE custom_questions 
         SET question_text = ?, correct_answer = ?,
             image_1 = ?, image_2 = ?, image_3 = ?, image_4 = ?, image_5 = ?,
-            video_url = CASE WHEN ? THEN ? ELSE video_url END
+            video_url = CASE WHEN ? THEN ? ELSE video_url END,
+            intro_text = CASE WHEN ? THEN ? ELSE intro_text END
         WHERE question_set_id = ? AND day_number = ?
     """, (
         data.question_text,
@@ -1099,6 +1116,8 @@ def update_custom_question(set_id: str, day_number: int, data: Question, user_da
         data.image_5 or None,
         "video_url" in data.model_fields_set,
         data.video_url,
+        "intro_text" in data.model_fields_set,
+        data.intro_text,
         set_id,
         day_number
     ))
@@ -1299,6 +1318,7 @@ def delete_quiz(quiz_id: str, user_data: dict = Depends(verify_token)):
     
     # Delete the quiz itself
     cursor.execute("DELETE FROM quiz_question_reveals WHERE quiz_id = ?", (quiz_id,))
+    cursor.execute("DELETE FROM quiz_presentation WHERE quiz_id = ?", (quiz_id,))
     cursor.execute("DELETE FROM quizzes WHERE id = ?", (quiz_id,))
     
     conn.commit()
@@ -1483,54 +1503,24 @@ def check_player_answer(quiz_id: str, player_id: str, day_number: int):
 @app.put("/api/quiz/{quiz_id}/player/{player_id}/answer/{day_number}")
 def update_player_answer(quiz_id: str, player_id: str, day_number: int, answer_update: AnswerUpdate, user_data: dict = Depends(verify_token)):
     """Update a player's answer (toggle correctness and points)"""
-    conn = sqlite3.connect(DB_PATH)
-    cursor = conn.cursor()
-    
-    # Verify the quiz belongs to the user
-    cursor.execute("""
-        SELECT id FROM quizzes WHERE id = ? AND user_id = ?
-    """, (quiz_id, user_data["user_id"]))
-    
-    if not cursor.fetchone():
-        conn.close()
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Quiz not found"
-        )
-    
-    # Get old points to calculate score difference
-    cursor.execute("""
-        SELECT points_earned FROM player_answers 
-        WHERE player_id = ? AND quiz_id = ? AND day_number = ?
-    """, (player_id, quiz_id, day_number))
-    
-    old_row = cursor.fetchone()
-    if not old_row:
-        conn.close()
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Answer not found"
-        )
-    
-    old_points = old_row[0]
-    points_difference = answer_update.points_earned - old_points
-    
-    # Update the answer
-    cursor.execute("""
-        UPDATE player_answers 
-        SET is_correct = ?, points_earned = ?
-        WHERE player_id = ? AND quiz_id = ? AND day_number = ?
-    """, (answer_update.is_correct, answer_update.points_earned, player_id, quiz_id, day_number))
-    
-    # Update player's total score
-    cursor.execute("""
-        UPDATE players 
-        SET score = score + ?
-        WHERE id = ? AND quiz_id = ?
-    """, (points_difference, player_id, quiz_id))
-    
-    conn.commit()
-    conn.close()
+    with closing(sqlite3.connect(DB_PATH)) as conn, conn:
+        conn.execute("BEGIN IMMEDIATE")
+        require_quiz_owner(conn, quiz_id, user_data)
+        old_row = conn.execute("""
+            SELECT points_earned FROM player_answers
+            WHERE player_id = ? AND quiz_id = ? AND day_number = ?
+        """, (player_id, quiz_id, day_number)).fetchone()
+        if not old_row:
+            raise HTTPException(404, "Answer not found")
+        points_difference = answer_update.points_earned - old_row[0]
+
+        conn.execute("""
+            UPDATE player_answers SET is_correct = ?, points_earned = ?
+            WHERE player_id = ? AND quiz_id = ? AND day_number = ?
+        """, (answer_update.is_correct, answer_update.points_earned, player_id, quiz_id, day_number))
+        conn.execute("""
+            UPDATE players SET score = score + ? WHERE id = ? AND quiz_id = ?
+        """, (points_difference, player_id, quiz_id))
     
     return {
         "message": "Answer updated successfully",
@@ -1548,10 +1538,11 @@ def create_question(question: Question):
     
     try:
         cursor.execute("""
-            INSERT INTO questions (day_number, question_text, correct_answer, image_1, image_2, image_3, image_4, image_5, video_url)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            INSERT INTO questions (day_number, question_text, correct_answer, image_1, image_2, image_3, image_4, image_5, video_url, intro_text)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """, (question.day_number, question.question_text, question.correct_answer, 
-              question.image_1, question.image_2, question.image_3, question.image_4, question.image_5, question.video_url))
+              question.image_1, question.image_2, question.image_3, question.image_4, question.image_5,
+              question.video_url, question.intro_text))
         conn.commit()
         question_id = cursor.lastrowid
         conn.close()
@@ -1561,7 +1552,7 @@ def create_question(question: Question):
         raise HTTPException(status_code=400, detail="Question for this day already exists")
 
 def get_question_for_day(cursor, day_number: int, question_set_id: Optional[str]):
-    fields = "day_number, question_text, correct_answer, image_1, image_2, image_3, image_4, image_5, video_url"
+    fields = "day_number, question_text, correct_answer, image_1, image_2, image_3, image_4, image_5, video_url, intro_text"
     if question_set_id:
         cursor.execute(f"""
             SELECT {fields}
@@ -1583,6 +1574,113 @@ def get_quiz_question_state(cursor, quiz_id: str, day_number: int):
         FROM quizzes WHERE id = ?
     """, (day_number, quiz_id))
     return cursor.fetchone()
+
+
+def require_quiz_owner(conn, quiz_id, user_data):
+    quiz = conn.execute("""
+        SELECT question_set_id, started FROM quizzes WHERE id = ? AND user_id = ?
+    """, (quiz_id, user_data["user_id"])).fetchone()
+    if not quiz:
+        raise HTTPException(404, "Quiz not found")
+    return quiz
+
+
+def read_presentation(conn, quiz_id):
+    row = conn.execute(
+        "SELECT day_number, revision FROM quiz_presentation WHERE quiz_id = ?", (quiz_id,),
+    ).fetchone()
+    return {"day_number": row[0], "revision": row[1]} if row else {"day_number": None, "revision": 0}
+
+
+def set_presentation(conn, quiz_id, day_number):
+    conn.execute("""
+        INSERT INTO quiz_presentation (quiz_id, day_number, revision) VALUES (?, ?, 1)
+        ON CONFLICT(quiz_id) DO UPDATE SET day_number = excluded.day_number, revision = revision + 1
+    """, (quiz_id, day_number))
+    return read_presentation(conn, quiz_id)
+
+
+def round_answers(conn, quiz_id, day_number):
+    return conn.execute("""
+        SELECT p.id, p.username, a.id, a.answer, a.is_correct, a.points_earned
+        FROM players AS p LEFT JOIN player_answers AS a
+        ON a.player_id = p.id AND a.quiz_id = p.quiz_id AND a.day_number = ?
+        WHERE p.quiz_id = ?
+        ORDER BY p.joined_at, p.id
+    """, (day_number, quiz_id)).fetchall()
+
+
+@app.get("/api/quiz/{quiz_id}/presentation")
+def get_presentation(quiz_id: str, response: Response, user_data: dict = Depends(verify_token)):
+    with closing(sqlite3.connect(DB_PATH)) as conn:
+        require_quiz_owner(conn, quiz_id, user_data)
+        response.headers["Cache-Control"] = "no-store"
+        return read_presentation(conn, quiz_id)
+
+
+@app.put("/api/quiz/{quiz_id}/presentation")
+def update_presentation(quiz_id: str, update: PresentationUpdate, user_data: dict = Depends(verify_token)):
+    with closing(sqlite3.connect(DB_PATH)) as conn, conn:
+        conn.execute("BEGIN IMMEDIATE")
+        set_id, started = require_quiz_owner(conn, quiz_id, user_data)
+        if not started:
+            raise HTTPException(409, "Start the quiz from the waiting room first.")
+        if update.day_number is not None and not get_question_for_day(conn.cursor(), update.day_number, set_id):
+            raise HTTPException(404, "Question not found")
+        return set_presentation(conn, quiz_id, update.day_number)
+
+
+@app.get("/api/quiz/{quiz_id}/control")
+def get_host_control(
+    quiz_id: str, response: Response, day_number: Optional[int] = None, user_data: dict = Depends(verify_token),
+):
+    with closing(sqlite3.connect(DB_PATH)) as conn:
+        conn.execute("BEGIN")
+        set_id, started = require_quiz_owner(conn, quiz_id, user_data)
+        presentation = read_presentation(conn, quiz_id)
+        days = [day for (day,) in conn.execute("""
+            SELECT day_number FROM questions WHERE day_number BETWEEN 1 AND 24
+            UNION
+            SELECT day_number FROM custom_questions WHERE question_set_id = ? AND day_number BETWEEN 1 AND 24
+            ORDER BY day_number
+        """, (set_id,))]
+        revealed_days = {day for (day,) in conn.execute(
+            "SELECT day_number FROM quiz_question_reveals WHERE quiz_id = ?", (quiz_id,),
+        )}
+        selected = day_number if day_number is not None else presentation["day_number"]
+        if selected is None and days:
+            selected = next((day for day in days if day not in revealed_days), days[-1])
+        row = get_question_for_day(conn.cursor(), selected, set_id) if selected in days else None
+        answers = round_answers(conn, quiz_id, selected) if row else []
+        response.headers["Cache-Control"] = "no-store"
+        return {
+            "started": bool(started),
+            "days": days,
+            "presentation": presentation,
+            "question": {
+                "day_number": row[0], "question_text": row[1], "correct_answer": row[2],
+                "intro_text": row[9], "revealed": selected in revealed_days,
+            } if row else None,
+            "players": [
+                {
+                    "id": player_id, "name": name, "has_answered": answer_id is not None,
+                    "answer": answer, "is_correct": bool(correct) if answer_id is not None else None,
+                    "points_earned": points,
+                }
+                for player_id, name, answer_id, answer, correct, points in answers
+            ],
+        }
+
+
+@app.get("/api/quiz/{quiz_id}/questions/{day_number}/progress")
+def get_round_progress(quiz_id: str, day_number: int, response: Response, user_data: dict = Depends(verify_token)):
+    with closing(sqlite3.connect(DB_PATH)) as conn:
+        require_quiz_owner(conn, quiz_id, user_data)
+        response.headers["Cache-Control"] = "no-store"
+        return {"players": [
+            {"id": player_id, "name": name, "has_answered": answer_id is not None}
+            for player_id, name, answer_id, *_ in round_answers(conn, quiz_id, day_number)
+        ]}
 
 @app.get("/api/questions/{day_number}")
 def get_question(day_number: int, request: Request, response: Response, quiz_id: Optional[str] = None):
@@ -1614,17 +1712,20 @@ def reveal_question(quiz_id: str, day_number: int, user_data: dict = Depends(ver
     """Reveal a question for this quiz. Repeated requests keep the round revealed."""
     with closing(sqlite3.connect(DB_PATH)) as conn, conn:
         cursor = conn.cursor()
-        quiz = get_quiz_question_state(cursor, quiz_id, day_number)
-        if not quiz or quiz[1] != user_data["user_id"]:
-            raise HTTPException(status_code=404, detail="Quiz not found")
-
-        row = get_question_for_day(cursor, day_number, quiz[0])
+        conn.execute("BEGIN IMMEDIATE")
+        set_id, started = require_quiz_owner(conn, quiz_id, user_data)
+        if not started:
+            raise HTTPException(409, "Start the quiz from the waiting room first.")
+        if not 1 <= day_number <= 24:
+            raise HTTPException(404, "Question not found")
+        row = get_question_for_day(cursor, day_number, set_id)
         if not row:
             raise HTTPException(status_code=404, detail="Question not found")
 
         cursor.execute("""
             INSERT OR IGNORE INTO quiz_question_reveals (quiz_id, day_number) VALUES (?, ?)
         """, (quiz_id, day_number))
+        set_presentation(conn, quiz_id, day_number)
         return {"question_text": row[1]}
 
 @app.post("/api/questions/{day_number}/answer")

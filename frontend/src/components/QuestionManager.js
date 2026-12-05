@@ -34,6 +34,7 @@ function makeDraft(day, question) {
   return {
     editing: Boolean(question),
     day,
+    intro: question?.intro_text || '',
     prompt: question?.question_text || '',
     answer: question?.correct_answer || '',
     video: question?.video_url || '',
@@ -49,6 +50,7 @@ function questionPayload(draft) {
     day_number: draft.day,
     question_text: draft.prompt,
     correct_answer: draft.answer,
+    intro_text: draft.intro.trim() || null,
     video_url: draft.video.trim(),
     ...pictures,
   };
@@ -374,6 +376,16 @@ function QuestionManager({ onBack }) {
                           </select>
                         </div>
                       </header>
+
+                      <div className="manager-field">
+                        <label htmlFor="manager-intro">Host intro</label>
+                        <textarea id="manager-intro" rows={5} value={draft.intro}
+                          onChange={event => updateDraft('intro', event.target.value)}
+                          disabled={saving} aria-describedby="manager-intro-description" />
+                        <small id="manager-intro-description" className="manager-muted">
+                          Private notes to read aloud before revealing the question.
+                        </small>
+                      </div>
 
                       <fieldset className="manager-stage" disabled={saving}>
                         <legend>When the door opens</legend>

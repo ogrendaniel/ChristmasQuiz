@@ -37,8 +37,8 @@ class TeamDrawTests(unittest.IsolatedAsyncioTestCase):
         self.host = {"Authorization": "Bearer " + self.main.create_access_token("organizer", "Host")}
         self.other = {"Authorization": "Bearer " + self.main.create_access_token("someone-else", "Other")}
 
-    async def create_quiz(self):
-        result = await self.client.post("/api/quiz/create", json={}, headers=self.host)
+    async def create_quiz(self, **quiz_params):
+        result = await self.client.post("/api/quiz/create", json=quiz_params, headers=self.host)
         self.assertEqual(result.status_code, 200, result.text)
         return result.json()
 
@@ -55,6 +55,22 @@ class TeamDrawTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(result["is_match"])
         self.assertEqual(result["method"], "exact_fallback")
 
+    def test_scoring_uses_this_years_answer_when_legacy_rules_do_not_apply(self):
+        examples = (
+            (1, "1cm", "1 centimeter"),
+            (2, "Australien", "Australien"),
+            (3, "The Wet Bandits (Våta banditerna).", "Våta banditerna"),
+            (5, "Fem.", "5"),
+            (7, "Coca-Cola.", "Coca Cola"),
+            (13, "Annandag jul (Boxing Day).", "Boxing Day"),
+            (17, "9", "nio"),
+        )
+        for day, expected, answer in examples:
+            with self.subTest(day=day):
+                self.assertTrue(self.main.check_answer_with_ai(answer, expected, day)["is_match"])
+        self.assertFalse(self.main.check_answer_with_ai("Cloetta", "1cm", 1)["is_match"])
+        self.assertFalse(self.main.check_answer_with_ai("-1", "1cm", 1)["is_match"])
+
     async def test_solo_can_still_join_rejoin_and_start(self):
         quiz = await self.create_quiz()
         base = "/api/quiz/" + quiz["quiz_id"]
@@ -68,6 +84,68 @@ class TeamDrawTests(unittest.IsolatedAsyncioTestCase):
         )).status_code, 409)
         self.assertEqual((await self.client.post(base + "/start", params={"host_id": quiz["host_id"]})).status_code, 200)
         self.assertTrue((await self.client.get(base + "/check")).json()["started"])
+
+    async def test_host_controls_keep_intro_and_answers_private_and_sync_the_display(self):
+        question_set = await self.client.post("/api/question-sets", json={"name": "Christmas"}, headers=self.host)
+        self.assertEqual(question_set.status_code, 200, question_set.text)
+        set_id = question_set.json()["question_set_id"]
+        questions = f"/api/question-sets/{set_id}/questions"
+        question = {"day_number": 1, "question_text": "Name the candy brand.", "correct_answer": "Cloetta"}
+        response = await self.client.post(
+            questions, json={**question, "intro_text": "Background for the host."}, headers=self.host,
+        )
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual((await self.client.put(questions + "/1", json=question, headers=self.host)).status_code, 200)
+        edited = (await self.client.get(questions, headers=self.host)).json()["questions"][0]
+        self.assertEqual(edited["intro_text"], "Background for the host.")
+
+        quiz_id = (await self.create_quiz(question_set_id=set_id))["quiz_id"]
+        base = f"/api/quiz/{quiz_id}"
+        player = (await self.client.post(base + "/join", json={"username": "Ada"})).json()
+        self.assertEqual((await self.client.post(base + "/start", headers=self.host)).status_code, 200)
+        public_question = f"/api/questions/1?quiz_id={quiz_id}"
+        control = (await self.client.get(base + "/control", headers=self.host)).json()
+        self.assertEqual(control["question"]["intro_text"], edited["intro_text"])
+        self.assertFalse(control["question"]["revealed"])
+        self.assertFalse(control["players"][0]["has_answered"])
+        self.assertEqual((await self.client.get(base + "/control", headers=self.other)).status_code, 404)
+        self.assertIn((await self.client.get(base + "/control")).status_code, (401, 403))
+
+        presentation = base + "/presentation"
+        action = {"day_number": 1}
+        self.assertEqual((await self.client.put(presentation, json=action, headers=self.other)).status_code, 404)
+        self.assertEqual((await self.client.put(presentation, json=action, headers=self.host)).json(),
+                         {"day_number": 1, "revision": 1})
+        public = (await self.client.get(public_question)).json()
+        self.assertIsNone(public["question_text"])
+        self.assertNotIn("intro_text", public)
+        self.assertNotIn("correct_answer", public)
+
+        reveal = await self.client.post(base + "/questions/1/reveal", headers=self.host)
+        self.assertEqual(reveal.json(), {"question_text": question["question_text"]})
+        self.assertEqual((await self.client.get(presentation, headers=self.host)).json(),
+                         {"day_number": 1, "revision": 2})
+        self.assertEqual((await self.client.get(public_question)).json()["question_text"], question["question_text"])
+
+        submitted = await self.client.post("/api/questions/1/answer", json={
+            "quiz_id": quiz_id, "player_id": player["player_id"], "answer": "A different answer",
+        })
+        self.assertEqual(submitted.status_code, 200, submitted.text)
+        control = (await self.client.get(base + "/control?day_number=1", headers=self.host)).json()
+        self.assertEqual(control["players"][0]["answer"], "A different answer")
+        self.assertEqual((await self.client.get(base + "/questions/1/progress", headers=self.host)).json(), {
+            "players": [{"id": player["player_id"], "name": "Ada", "has_answered": True}],
+        })
+        edit_path = f"{base}/player/{player['player_id']}/answer/1"
+        update = {"is_correct": True, "points_earned": 7}
+        self.assertEqual((await self.client.put(edit_path, json=update, headers=self.other)).status_code, 404)
+        edited_answer, retry = await asyncio.gather(*[
+            self.client.put(edit_path, json=update, headers=self.host) for _ in range(2)
+        ])
+        self.assertTrue(all(result.status_code == 200 for result in (edited_answer, retry)))
+        self.assertEqual((await self.client.get(base + "/leaderboard")).json()["leaderboard"][0]["score"], 7)
+        self.assertEqual((await self.client.put(presentation, json={"day_number": None}, headers=self.host)).json(),
+                         {"day_number": None, "revision": 3})
 
     async def test_full_draw_claim_and_team_answers(self):
         quiz = await self.create_quiz()

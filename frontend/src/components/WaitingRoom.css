@@ -107,6 +107,12 @@
   background: #f0dfbd;
 }
 
+.lobby-host-link {
+  display: inline-flex;
+  align-items: center;
+  text-decoration: none;
+}
+
 .lobby-button[aria-pressed='true'],
 .lobby-primary,
 .lobby-primary:hover:not(:disabled) {

@@ -8,8 +8,11 @@ import QuizHistory from './components/QuizHistory';
 import WaitingRoom, { PlayerWaitingRoom } from './components/WaitingRoom';
 import JoinPage from './components/JoinPage';
 import QuizPage from './components/QuizPage';
+import HostControl from './components/HostControl';
 import { API_URL, fetchAPI, fetchAuthAPI } from './config';
 import { readTeamSession } from './teamSession';
+
+const hostRoute = /^\/host\/([a-zA-Z0-9-]+)(\/control)?\/?$/;
 
 function App() {
   const [page, setPage] = useState('loading'); // loading, login, register, dashboard, questions, history, waiting, join, quiz
@@ -28,6 +31,7 @@ function App() {
     
     // Check if this is a join link (unauthenticated access allowed)
     const path = window.location.pathname;
+    const hostMatch = path.match(hostRoute);
     const joinMatch = path.match(/^\/join\/([a-zA-Z0-9]+)$/);
     
     if (joinMatch) {
@@ -74,8 +78,6 @@ function App() {
         const data = await response.json();
         setUserData(data);
         
-        const hostMatch = path.match(/^\/host\/([a-zA-Z0-9-]+)$/);
-        
         if (hostMatch) {
           const urlQuizId = hostMatch[1];
           
@@ -85,7 +87,7 @@ function App() {
               const quizData = await quizResponse.json();
               setQuizData({ quiz_id: urlQuizId, ...quizData });
               setIsHost(true);
-              setPage(quizData.started ? 'quiz' : 'waiting');
+              setPage(hostMatch[2] ? 'host-control' : quizData.started ? 'quiz' : 'waiting');
               // Save to localStorage
               localStorage.setItem('quizData', JSON.stringify({ quiz_id: urlQuizId, ...quizData }));
               localStorage.setItem('isHost', 'true');
@@ -111,16 +113,21 @@ function App() {
         }
       } else {
         // Token invalid, clear and show login
-        handleLogout();
+        handleLogout({ keepHostLink: Boolean(hostMatch) });
       }
     } catch (err) {
       console.error('Auth check failed:', err);
-      handleLogout();
+      handleLogout({ keepHostLink: Boolean(hostMatch) });
     }
   };
 
   const handleLogin = (data) => {
     setUserData(data);
+    if (hostRoute.test(window.location.pathname)) {
+      setPage('loading');
+      checkAuthentication();
+      return;
+    }
     setPage('dashboard');
     window.history.pushState({}, '', '/');
   };
@@ -131,7 +138,7 @@ function App() {
     window.history.pushState({}, '', '/');
   };
 
-  const handleLogout = () => {
+  const handleLogout = ({ keepHostLink = false } = {}) => {
     localStorage.removeItem('authToken');
     localStorage.removeItem('userData');
     localStorage.removeItem('quizData');
@@ -140,7 +147,7 @@ function App() {
     setQuizData(null);
     setIsHost(false);
     setPage('login');
-    window.history.pushState({}, '', '/');
+    if (!keepHostLink) window.history.pushState({}, '', '/');
   };
 
   const handleCreateQuiz = (data) => {
@@ -237,6 +244,7 @@ function App() {
           onStartQuiz={handleStartQuiz} 
         />
       )}
+      {page === 'host-control' && quizData && <HostControl quizId={quizData.quiz_id} />}
       
       {page === 'join' && quizData && (
         <JoinPage 

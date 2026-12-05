@@ -59,15 +59,13 @@ function QuestionVideo({ url, autoPlay }) {
   );
 }
 
-function QuestionPage({ dayNumber, quizData, playerData, isHost, mediaOnly = false, previewQuestion, onBack }) {
+function QuestionPage({ dayNumber, quizData, playerData, isHost, mediaOnly = false, previewQuestion, onBack, toolbar }) {
   const [liveQuestion, setLiveQuestion] = useState(null);
   const [previewRevealed, setPreviewRevealed] = useState(false);
   const [answer, setAnswer] = useState('');
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState('');
-  const [revealing, setRevealing] = useState(false);
-  const [revealError, setRevealError] = useState('');
   const [result, setResult] = useState(null);
   const [imageUrls, setImageUrls] = useState([]);
   const [playerStatus, setPlayerStatus] = useState([]);
@@ -141,7 +139,7 @@ function QuestionPage({ dayNumber, quizData, playerData, isHost, mediaOnly = fal
   }, [images]);
 
   useEffect(() => {
-    if (isPreview || isHost || mediaOnly || questionText !== null) return;
+    if (isPreview || mediaOnly || questionText !== null) return;
 
     const controller = new AbortController();
     const { signal } = controller;
@@ -166,7 +164,7 @@ function QuestionPage({ dayNumber, quizData, playerData, isHost, mediaOnly = fal
       controller.abort();
       clearTimeout(timer);
     };
-  }, [isHost, isPreview, mediaOnly, questionText, questionUrl]);
+  }, [isPreview, mediaOnly, questionText, questionUrl]);
 
   useEffect(() => {
     if (isRevealed && focusOnReveal.current) {
@@ -182,18 +180,11 @@ function QuestionPage({ dayNumber, quizData, playerData, isHost, mediaOnly = fal
     const { signal } = controller;
     const fetchPlayerStatus = async () => {
       try {
-        const response = await fetchAPI(`${API_URL}/api/quiz/${quizId}/players`, { signal });
+        const response = await fetchAuthAPI(`${API_URL}/api/quiz/${quizId}/questions/${dayNumber}/progress`,
+          { signal, cache: 'no-store' });
         if (!response.ok) return;
         const { players } = await response.json();
-        const statuses = await Promise.all(players.map(async (player) => {
-          const playerAnswer = await fetchAPI(
-            `${API_URL}/api/quiz/${quizId}/player/${player.player_id}/answer/${dayNumber}`,
-            { signal }
-          );
-          return { id: player.player_id, name: player.player_name, hasAnswered: playerAnswer.ok };
-        }));
-
-        if (!signal.aborted) setPlayerStatus(statuses);
+        if (!signal.aborted) setPlayerStatus(players);
       } catch (error) {
         if (!signal.aborted) console.error('Error fetching player status:', error);
       }
@@ -211,28 +202,9 @@ function QuestionPage({ dayNumber, quizData, playerData, isHost, mediaOnly = fal
     if (result) resultDialog.current.showModal();
   }, [result]);
 
-  const handleReveal = async () => {
-    if (isPreview) {
-      focusOnReveal.current = true;
-      setPreviewRevealed(true);
-      return;
-    }
-    if (revealing) return;
-
-    setRevealing(true);
-    setRevealError('');
-    try {
-      const response = await fetchAuthAPI(`${API_URL}/api/quiz/${quizId}/questions/${dayNumber}/reveal`, { method: 'POST' });
-      const data = await response.json();
-      if (!response.ok || typeof data.question_text !== 'string') throw new Error('Reveal failed');
-
-      focusOnReveal.current = true;
-      setLiveQuestion(current => ({ ...current, question_text: data.question_text }));
-    } catch {
-      setRevealError('Could not reveal the question. Try again.');
-    } finally {
-      setRevealing(false);
-    }
+  const revealPreview = () => {
+    focusOnReveal.current = true;
+    setPreviewRevealed(true);
   };
 
   const handleSubmit = async (event) => {
@@ -272,12 +244,15 @@ function QuestionPage({ dayNumber, quizData, playerData, isHost, mediaOnly = fal
   const imageCount = imageUrls.length;
 
   return (
-    <Page className={isPreview ? 'question-page question-page-preview' : 'question-page'}>
+    <Page className={'question-page' + (isPreview ? ' question-page-preview' : isHost && isRevealed ? ' question-display-revealed' : '')}>
       <div className="question-shell">
         {!isPreview && (
-          <button type="button" className="question-back" onClick={() => onBack()} autoFocus>
-            <span aria-hidden="true">←</span> Calendar
-          </button>
+          <header className="question-toolbar">
+            <button type="button" className="question-back" onClick={() => onBack()} autoFocus>
+              <span aria-hidden="true">←</span> Calendar
+            </button>
+            {toolbar}
+          </header>
         )}
 
         <article className="question-card" aria-labelledby="question-day">
@@ -323,13 +298,8 @@ function QuestionPage({ dayNumber, quizData, playerData, isHost, mediaOnly = fal
                     {isRevealed && <h2 ref={questionHeading} tabIndex={-1} className="question-text">{questionText}</h2>}
                   </div>
                   {!isRevealed && (
-                    isHost || isPreview ? (
-                      <>
-                        <button type="button" className="question-reveal-button" onClick={handleReveal} disabled={revealing}>
-                          {revealing ? 'Revealing…' : 'Reveal question'}
-                        </button>
-                        {revealError && <p className="question-message" role="alert">{revealError}</p>}
-                      </>
+                    isPreview ? (
+                      <button type="button" className="question-reveal-button" onClick={revealPreview}>Reveal question</button>
                     ) : (
                       <p className="question-message" role="status">Waiting for the host to reveal the question…</p>
                     )
@@ -341,7 +311,7 @@ function QuestionPage({ dayNumber, quizData, playerData, isHost, mediaOnly = fal
                 playerStatus.length > 0 && (
                   <section className="question-player-status" aria-labelledby="question-answers">
                     <h3 id="question-answers">
-                      Answers <span>{playerStatus.filter(player => player.hasAnswered).length}/{playerStatus.length}</span>
+                      Answers <span>{playerStatus.filter(player => player.has_answered).length}/{playerStatus.length}</span>
                     </h3>
                     <ul>
                       {playerStatus.map(player => (
@@ -349,10 +319,10 @@ function QuestionPage({ dayNumber, quizData, playerData, isHost, mediaOnly = fal
                           <span>{player.name}</span>
                           <span
                             role="img"
-                            aria-label={player.hasAnswered ? 'Answered' : 'Pending'}
-                            className={player.hasAnswered ? 'has-answered' : undefined}
+                            aria-label={player.has_answered ? 'Answered' : 'Pending'}
+                            className={player.has_answered ? 'has-answered' : undefined}
                           >
-                            {player.hasAnswered ? '✓' : '…'}
+                            {player.has_answered ? '✓' : '…'}
                           </span>
                         </li>
                       ))}

@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import './QuizPage.css';
 import DoorPreview from './DoorPreview';
 import QuestionPage from './QuestionPage';
-import { API_URL, fetchAPI } from '../config';
+import { API_URL, fetchAPI, fetchAuthAPI } from '../config';
 
 const calendarDays = [
   17, 4, 21, 8, 13, 2,
@@ -11,18 +11,39 @@ const calendarDays = [
   20, 12, 18, 24, 9, 14,
 ];
 
+function Leaderboard({ entries, playerId }) {
+  if (!entries.length) return null;
+  return (
+    <details className="calendar-leaderboard">
+      <summary>Leaderboard</summary>
+      <ol aria-label="Leaderboard">
+        {entries.map(entry => (
+          <li key={entry.player_id} className={entry.player_id === playerId ? 'current-player' : undefined}>
+            <span className="calendar-rank">{entry.rank}</span>
+            <span className="calendar-player">{entry.username}</span>
+            <span className="calendar-score">{entry.score} pts</span>
+          </li>
+        ))}
+      </ol>
+    </details>
+  );
+}
+
 function QuizPage({ quizData, playerData, isHost }) {
-  const [openingDay, setOpeningDay] = useState(null);
+  const [openingDoor, setOpeningDoor] = useState(null);
   const [selection, setSelection] = useState(null);
   const [answeredQuestions, setAnsweredQuestions] = useState([]);
   const [{ leaderboard, completedDays }, setCalendar] = useState({ leaderboard: [], completedDays: {} });
   const [lockedDay, setLockedDay] = useState(null);
+  const [presentation, setPresentation] = useState(null);
+  const presentationRevision = useRef(0);
   const lockedDialog = useRef(null);
   const lastOpenedDay = useRef(null);
   const answeredRequest = useRef(null);
   const calendarRequest = useRef(null);
   const quizId = quizData?.quiz_id || playerData?.quiz_id;
   const playerId = playerData?.player_id || playerData?.id;
+  const openingDay = openingDoor?.day ?? null;
 
   const refreshAnsweredQuestions = useCallback(async () => {
     if (isHost || !playerId || !quizId) return;
@@ -82,8 +103,52 @@ function QuizPage({ quizData, playerData, isHost }) {
     if (lockedDay !== null) lockedDialog.current?.showModal();
   }, [lockedDay]);
 
+  useEffect(() => {
+    if (!isHost || !quizId) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    let timer;
+    async function refresh() {
+      try {
+        const response = await fetchAuthAPI(`${API_URL}/api/quiz/${quizId}/presentation`, { signal, cache: 'no-store' });
+        if (response.ok) {
+          const next = await response.json();
+          if (!signal.aborted) setPresentation(current => next.revision === current?.revision ? current : next);
+        }
+      } catch {
+        // The display keeps showing the current round while the connection recovers.
+      } finally {
+        if (!signal.aborted) timer = setTimeout(refresh, 1200);
+      }
+    }
+
+    refresh();
+    return () => {
+      controller.abort();
+      clearTimeout(timer);
+    };
+  }, [isHost, quizId]);
+
+  useEffect(() => {
+    if (!presentation || presentation.revision === presentationRevision.current) return;
+    presentationRevision.current = presentation.revision;
+    const day = presentation.day_number;
+    if (day === null) {
+      setOpeningDoor(null);
+      setSelection(null);
+    } else if (openingDay === day || (selection?.day === day && !selection.mediaOnly)) {
+      return;
+    } else if (!selection && !completedDays[day] && !window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
+      setOpeningDoor({ day, status: 'available' });
+    } else {
+      setOpeningDoor(null);
+      lastOpenedDay.current = day;
+      setSelection({ day, mediaOnly: false });
+    }
+  }, [presentation, selection, openingDay, completedDays]);
+
   const openDay = (day, status) => {
-    setOpeningDay(null);
+    setOpeningDoor(null);
     if (status === 'answered' || status === 'locked') return;
     lastOpenedDay.current = day;
     setSelection({ day, mediaOnly: status === 'media' });
@@ -100,7 +165,7 @@ function QuizPage({ quizData, playerData, isHost }) {
     if (status === 'media' || status === 'review' || window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
       openDay(day, status);
     } else {
-      setOpeningDay(day);
+      setOpeningDoor({ day, status });
     }
   };
 
@@ -128,12 +193,14 @@ function QuizPage({ quizData, playerData, isHost }) {
   if (selection) {
     return (
       <QuestionPage
+        key={selection.day + ':' + selection.mediaOnly}
         dayNumber={selection.day}
         quizData={quizData}
         playerData={playerData}
         isHost={isHost}
         mediaOnly={selection.mediaOnly}
         onBack={handleBackToCalendar}
+        toolbar={isHost && <Leaderboard entries={leaderboard} />}
       />
     );
   }
@@ -142,26 +209,17 @@ function QuizPage({ quizData, playerData, isHost }) {
     <main className="advent-calendar">
       <div className="calendar-shell">
         <header className="calendar-heading">
+          {isHost && (
+            <a className="calendar-host-link" href={'/host/' + quizId + '/control'}
+              target="_blank" rel="noopener noreferrer">Host controls</a>
+          )}
           <h1>
             <span aria-hidden="true">✦</span>
             Advent Calendar
             <span aria-hidden="true">✦</span>
           </h1>
 
-          {leaderboard.length > 0 && (
-            <details className="calendar-leaderboard">
-              <summary>Leaderboard</summary>
-              <ol aria-label="Leaderboard">
-                {leaderboard.map(entry => (
-                  <li key={entry.player_id} className={entry.player_id === playerId ? 'current-player' : undefined}>
-                    <span className="calendar-rank">{entry.rank}</span>
-                    <span className="calendar-player">{entry.username}</span>
-                    <span className="calendar-score">{entry.score} pts</span>
-                  </li>
-                ))}
-              </ol>
-            </details>
-          )}
+          <Leaderboard entries={leaderboard} playerId={playerId} />
         </header>
 
         <div className="advent-board" aria-label="Advent doors" role="group">
@@ -207,7 +265,7 @@ function QuizPage({ quizData, playerData, isHost }) {
                     <span
                       className="door-leaf"
                       aria-hidden="true"
-                      onAnimationEnd={isOpening ? () => openDay(day, status) : undefined}
+                      onAnimationEnd={isOpening ? () => openDay(day, openingDoor.status) : undefined}
                     >
                       <span className="door-number">{day}</span>
                       <span className={isLocked ? 'door-lock' : 'door-knob'} />

@@ -1,0 +1,119 @@
+.host-console {
+  display: grid;
+  gap: 14px;
+  width: min(100%, 620px);
+  margin-inline: auto;
+}
+
+.host-console-header,
+.host-round-nav,
+.host-answer-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.host-console-header h1 {
+  color: #fff3da;
+  font: 400 clamp(1.75rem, 6vw, 2.8rem) / 1.15 Georgia, serif;
+}
+
+.host-console-header a {
+  display: inline-flex;
+  align-items: center;
+  text-decoration: none;
+  text-align: center;
+}
+
+.host-round-nav select {
+  flex: 1;
+  text-align: center;
+}
+
+.host-intro-panel h3,
+.host-answer-heading h3 {
+  font-size: 1rem;
+  color: #65362e;
+  overflow-wrap: anywhere;
+}
+
+.host-intro-panel .host-script {
+  margin-block: 8px 18px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-size: clamp(1.05rem, 4vw, 1.25rem);
+  line-height: 1.55;
+}
+
+.host-key {
+  padding: 10px 0;
+  border-block: 1px solid #d8c29a;
+}
+
+.host-key summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+
+.host-key p {
+  margin: 8px 0 0;
+  overflow-wrap: anywhere;
+}
+
+.host-actions {
+  display: grid;
+  gap: 8px;
+  margin-top: 14px;
+}
+
+.host-intro-panel [role='status'],
+.host-action-error {
+  margin: 10px 0 0;
+}
+
+.host-intro-panel .host-action-error {
+  color: #892c28;
+}
+
+.host-answer-list {
+  list-style: none;
+}
+
+.host-answer {
+  padding-block: 12px;
+  border-top: 1px solid #d8c29a;
+}
+
+.host-answer-heading span {
+  color: #604d3b;
+  flex-shrink: 0;
+}
+
+.host-answer .host-submitted-answer {
+  margin-block: 8px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.host-score-form,
+.host-score-form label {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.host-score-form .lobby-button {
+  margin-inline-start: auto;
+}
+
+.host-score-form input[type='number'] {
+  width: 70px;
+}
+
+.host-score-form input[type='checkbox'] {
+  width: 18px;
+  min-height: 18px;
+  accent-color: #7a3a31;
+}

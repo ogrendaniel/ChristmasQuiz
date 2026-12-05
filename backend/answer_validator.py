@@ -4,6 +4,7 @@ Uses rule-based validation first, with AI as fallback for complex cases.
 """
 
 import re
+import unicodedata
 from typing import Dict, List, Tuple, Optional
 from enum import Enum
 
@@ -73,6 +74,42 @@ def normalize_text(text: str, case_sensitive: bool = False) -> str:
     # Remove multiple spaces
     text = re.sub(r'\s+', ' ', text)
     return text
+
+
+SWEDISH_NUMBERS = {
+    name: str(number) for number, name in enumerate(
+        ("noll", "ett", "två", "tre", "fyra", "fem", "sex", "sju", "åtta", "nio", "tio")
+    )
+}
+SWEDISH_NUMBERS["en"] = "1"
+
+
+def normalize_configured_answer(value: str) -> str:
+    value = normalize_text(unicodedata.normalize("NFKC", value)).rstrip(".!?").strip()
+    value = re.sub(r"(?<=[a-zåäö])[-‐‑–—](?=[a-zåäö])", " ", value)
+    number = re.fullmatch(r"(\d+|[a-zåäö]+)(?:\s*(cm|centimeter))?", value)
+    if number:
+        amount = SWEDISH_NUMBERS.get(number[1], number[1])
+        if amount.isdecimal():
+            return (amount.lstrip("0") or "0") + (" cm" if number[2] else "")
+    return normalize_text(value)
+
+
+def matches_configured_answer(player_answer: str, correct_answer: str) -> bool:
+    actual = normalize_configured_answer(player_answer)
+    if not actual:
+        return False
+    expected = [correct_answer]
+    alternatives = re.fullmatch(r"(.+?)\s*\(([^()]+)\)\s*[.!?]?\s*", correct_answer)
+    if alternatives:
+        expected.extend(alternatives.groups())
+    for candidate in expected:
+        normalized = normalize_configured_answer(candidate)
+        if actual == normalized:
+            return True
+        if normalized.endswith(" cm") and actual.isdecimal() and actual == normalized[:-3]:
+            return True
+    return False
 
 
 def split_list_answer(text: str) -> List[str]:
@@ -536,11 +573,11 @@ QUESTION_RULES: Dict[int, ValidationRule] = {
 
 
 def get_validation_rule(day_number: int, correct_answer: Optional[str] = None) -> Optional[ValidationRule]:
-    """Get the rule for the day, including the older Day 5 question in saved sets."""
+    """Apply a legacy day rule only when it accepts the configured answer."""
     rule = QUESTION_RULES.get(day_number)
-    if day_number == 5 and correct_answer is not None:
-        if validate_list(correct_answer, DAY_FIVE_STARS)[0]:
-            return DAY_FIVE_STARS
-        if not validate_duration(correct_answer, rule)[0]:
-            return None
-    return rule
+    if rule is None or correct_answer is None:
+        return rule
+    if day_number == 5 and validate_list(correct_answer, DAY_FIVE_STARS)[0]:
+        return DAY_FIVE_STARS
+    result = validate_answer(correct_answer, rule)
+    return rule if result and result["is_correct"] else None
