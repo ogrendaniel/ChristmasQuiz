@@ -1,6 +1,5 @@
-// API configuration
-// Backend ngrok URL - update this when ngrok URLs change
-export const API_URL = 'http://13.53.35.42';
+// Production serves the frontend and API together. setupProxy.js handles local development.
+export const API_URL = '';
 
 // Helper function for API calls that bypasses ngrok warning
 export const fetchAPI = (url, options = {}) => {

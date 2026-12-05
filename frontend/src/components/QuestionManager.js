@@ -1,595 +1,533 @@
-import React, { useState, useEffect } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import './QuestionManager.css';
 import { API_URL, fetchAuthAPI } from '../config';
+import DoorPreview from './DoorPreview';
+import QuestionPage from './QuestionPage';
+
+const days = Array.from({ length: 24 }, (_, index) => index + 1);
+const pictureFields = ['image_1', 'image_2', 'image_3', 'image_4', 'image_5'];
+
+async function request(path, options) {
+  const response = await fetchAuthAPI(API_URL + path, options);
+  const data = await response.json().catch(() => null);
+  if (!response.ok) {
+    const detail = data?.detail;
+    throw new Error(typeof detail === 'string' ? detail : detail?.[0]?.msg || 'Request failed. Try again.');
+  }
+  return data;
+}
+
+function localImagePath(value) {
+  if (value.startsWith('/images/')) return '/api/image/' + value.slice('/images/'.length);
+  if (value.startsWith('/api/image/')) return value;
+  return null;
+}
+
+function makeDraft(day, question) {
+  const pictures = pictureFields.map(field => {
+    const value = question?.[field] || '';
+    const localPath = localImagePath(value);
+    return { source: localPath ? 'local' : 'url', value };
+  });
+  const lastPicture = pictures.reduce((last, picture, index) => picture.value ? index : last, -1);
+
+  return {
+    editing: Boolean(question),
+    day,
+    prompt: question?.question_text || '',
+    answer: question?.correct_answer || '',
+    video: question?.video_url || '',
+    pictures: pictures.slice(0, lastPicture + 1),
+  };
+}
+
+function questionPayload(draft) {
+  const pictures = Object.fromEntries(
+    pictureFields.map((field, index) => [field, draft.pictures[index]?.value.trim() ?? ''])
+  );
+  return {
+    day_number: draft.day,
+    question_text: draft.prompt,
+    correct_answer: draft.answer,
+    video_url: draft.video.trim(),
+    ...pictures,
+  };
+}
+
+function videoPreviewUrl(value) {
+  try {
+    const url = new URL(value);
+    return ['http:', 'https:'].includes(url.protocol) ? url.href : '';
+  } catch {
+    return '';
+  }
+}
+
+function QuestionPreview({ question, onClose }) {
+  const dialogRef = useRef(null);
+  const [completed, setCompleted] = useState(false);
+  const hasMedia = Boolean(question.images.length || question.video_url);
+
+  useEffect(() => {
+    const dialog = dialogRef.current;
+    if (!dialog.open) dialog.showModal();
+  }, []);
+
+  return (
+    <dialog ref={dialogRef} className="manager-preview" aria-labelledby="manager-preview-title" onClose={onClose}>
+      <header className="manager-preview-header">
+        <h2 id="manager-preview-title">Door preview</h2>
+        <div className="manager-actions">
+          {hasMedia && (
+            <button className="manager-button" type="button" onClick={() => setCompleted(!completed)}>
+              {completed ? 'Back to reveal' : 'Completed door'}
+            </button>
+          )}
+          <button className="manager-button" type="button" onClick={() => dialogRef.current.close()} autoFocus>Close</button>
+        </div>
+      </header>
+      {completed ? (
+        <div className="manager-completed-preview">
+          <div className="advent-door" data-status="media" role="img" aria-label={'Day ' + question.day_number + ' after everyone answers'}>
+            <DoorPreview day={question.day_number} imageUrl={question.images[0]} hasVideo={Boolean(question.video_url)} />
+          </div>
+        </div>
+      ) : (
+        <QuestionPage dayNumber={question.day_number} previewQuestion={question} />
+      )}
+    </dialog>
+  );
+}
 
 function QuestionManager({ onBack }) {
   const [questionSets, setQuestionSets] = useState([]);
-  const [selectedSet, setSelectedSet] = useState(null);
+  const [selectedSetId, setSelectedSetId] = useState(null);
   const [questions, setQuestions] = useState([]);
-  const [loading, setLoading] = useState(true);
+  const [loadingSets, setLoadingSets] = useState(true);
+  const [loadingQuestions, setLoadingQuestions] = useState(false);
+  const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
-  const [showNewSetForm, setShowNewSetForm] = useState(false);
-  const [showQuestionForm, setShowQuestionForm] = useState(false);
-  const [newSetName, setNewSetName] = useState('');
-  const [editingQuestion, setEditingQuestion] = useState(null);
+  const [newSetName, setNewSetName] = useState(null);
+  const [draft, setDraft] = useState(null);
   const [availableImages, setAvailableImages] = useState([]);
+  const [preview, setPreview] = useState(null);
+  const editorHeading = useRef(null);
+  const selectedSet = questionSets.find(set => set.id === selectedSetId);
+  const availableDays = days.filter(day => !questions.some(question => question.day_number === day));
 
-  // Form state for question
-  const [questionForm, setQuestionForm] = useState({
-    day_number: 1,
-    question_text: '',
-    correct_answer: '',
-    image_1: '',
-    image_2: '',
-    image_3: '',
-    image_4: '',
-    image_5: ''
-  });
+  const refreshSets = useCallback(async (signal) => {
+    const data = await request('/api/question-sets', { signal });
+    const sets = data.question_sets || [];
+    if (!signal?.aborted) setQuestionSets(sets);
+    return sets;
+  }, []);
 
-  // Image source type (local or url) for each image slot
-  const [imageSourceType, setImageSourceType] = useState({
-    image_1: 'url',
-    image_2: 'url',
-    image_3: 'url',
-    image_4: 'url',
-    image_5: 'url'
-  });
-
-  useEffect(() => {
-    fetchQuestionSets();
-    fetchAvailableImages();
+  const refreshQuestions = useCallback(async (setId, signal) => {
+    const data = await request('/api/question-sets/' + setId + '/questions', { signal });
+    if (!signal?.aborted) setQuestions(data.questions || []);
   }, []);
 
   useEffect(() => {
-    if (selectedSet) {
-      fetchQuestions(selectedSet.id);
-    }
-  }, [selectedSet]);
+    const controller = new AbortController();
+    const { signal } = controller;
 
-  const fetchQuestionSets = async () => {
-    setLoading(true);
-    try {
-      const response = await fetchAuthAPI(`${API_URL}/api/question-sets`);
-      if (response.ok) {
-        const data = await response.json();
-        setQuestionSets(data.question_sets || []);
+    refreshSets(signal).then(sets => {
+      if (!signal.aborted) {
+        const initialSet = sets.find(set => set.is_default) || sets[0];
+        if (initialSet) {
+          setLoadingQuestions(true);
+          setSelectedSetId(initialSet.id);
+        }
       }
-    } catch (err) {
-      console.error('Error fetching question sets:', err);
-      setError('Failed to load question sets');
+    }).catch(error => {
+      if (!signal.aborted) setError(error.message);
+    }).finally(() => {
+      if (!signal.aborted) setLoadingSets(false);
+    });
+
+    request('/api/images', { signal }).then(data => {
+      if (!signal.aborted) setAvailableImages(data.images || []);
+    }).catch(error => {
+      if (!signal.aborted) console.error('Error loading local images:', error);
+    });
+
+    return () => controller.abort();
+  }, [refreshSets]);
+
+  useEffect(() => {
+    if (!selectedSetId) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+
+    refreshQuestions(selectedSetId, signal).catch(error => {
+      if (!signal.aborted) setError(error.message);
+    }).finally(() => {
+      if (!signal.aborted) setLoadingQuestions(false);
+    });
+
+    return () => controller.abort();
+  }, [refreshQuestions, selectedSetId]);
+
+  const selectSet = (id) => {
+    if (id === selectedSetId) return;
+    setDraft(null);
+    setQuestions([]);
+    setLoadingQuestions(Boolean(id));
+    setSelectedSetId(id);
+  };
+
+  const mutate = async (action) => {
+    if (saving) return;
+    setSaving(true);
+    setError('');
+    try {
+      await action();
+    } catch (error) {
+      setError(error.message);
     } finally {
-      setLoading(false);
+      setSaving(false);
     }
   };
 
-  const fetchAvailableImages = async () => {
-    try {
-      const response = await fetchAuthAPI(`${API_URL}/api/images`);
-      if (response.ok) {
-        const data = await response.json();
-        setAvailableImages(data.images || []);
-      }
-    } catch (err) {
-      console.error('Error fetching available images:', err);
-    }
-  };
-
-  const fetchQuestions = async (setId) => {
-    try {
-      const response = await fetchAuthAPI(`${API_URL}/api/question-sets/${setId}/questions`);
-      if (response.ok) {
-        const data = await response.json();
-        setQuestions(data.questions || []);
-      }
-    } catch (err) {
-      console.error('Error fetching questions:', err);
-      setError('Failed to load questions');
-    }
-  };
-
-  const handleCreateSet = async (e) => {
-    e.preventDefault();
+  const createSet = (event) => {
+    event.preventDefault();
     if (!newSetName.trim()) return;
 
-    try {
-      const response = await fetchAuthAPI(`${API_URL}/api/question-sets`, {
+    mutate(async () => {
+      const data = await request('/api/question-sets', {
         method: 'POST',
-        body: JSON.stringify({ name: newSetName })
+        body: JSON.stringify({ name: newSetName.trim() }),
       });
-
-      if (response.ok) {
-        const data = await response.json();
-        await fetchQuestionSets();
-        setNewSetName('');
-        setShowNewSetForm(false);
-        // Select the newly created set
-        const newSet = questionSets.find(s => s.id === data.question_set_id);
-        if (newSet) setSelectedSet(newSet);
-      } else {
-        const errorData = await response.json();
-        setError(errorData.detail || 'Failed to create question set');
-      }
-    } catch (err) {
-      console.error('Error creating question set:', err);
-      setError('Failed to create question set');
-    }
-  };
-
-  const handleDeleteSet = async (setId) => {
-    if (!window.confirm('Are you sure you want to delete this question set? This will delete all questions in it.')) {
-      return;
-    }
-
-    try {
-      const response = await fetchAuthAPI(`${API_URL}/api/question-sets/${setId}`, {
-        method: 'DELETE'
-      });
-
-      if (response.ok) {
-        await fetchQuestionSets();
-        if (selectedSet?.id === setId) {
-          setSelectedSet(null);
-          setQuestions([]);
-        }
-      } else {
-        const errorData = await response.json();
-        setError(errorData.detail || 'Failed to delete question set');
-      }
-    } catch (err) {
-      console.error('Error deleting question set:', err);
-      setError('Failed to delete question set');
-    }
-  };
-
-  const handleSetDefault = async (setId) => {
-    try {
-      const response = await fetchAuthAPI(`${API_URL}/api/question-sets/${setId}/default`, {
-        method: 'PUT'
-      });
-
-      if (response.ok) {
-        await fetchQuestionSets();
-      }
-    } catch (err) {
-      console.error('Error setting default:', err);
-      setError('Failed to set default question set');
-    }
-  };
-
-  const handleSaveQuestion = async (e) => {
-    e.preventDefault();
-    
-    // If editing, use update function instead
-    if (editingQuestion) {
-      return handleUpdateQuestion(e);
-    }
-    
-    if (!selectedSet) return;
-
-    try {
-      const response = await fetchAuthAPI(
-        `${API_URL}/api/question-sets/${selectedSet.id}/questions`,
-        {
-          method: 'POST',
-          body: JSON.stringify(questionForm)
-        }
-      );
-
-      if (response.ok) {
-        await fetchQuestions(selectedSet.id);
-        await fetchQuestionSets(); // Refresh to update question count
-        resetQuestionForm();
-        setShowQuestionForm(false);
-      } else {
-        const errorData = await response.json();
-        setError(errorData.detail || 'Failed to save question');
-      }
-    } catch (err) {
-      console.error('Error saving question:', err);
-      setError('Failed to save question');
-    }
-  };
-
-  const resetQuestionForm = () => {
-    setQuestionForm({
-      day_number: 1,
-      question_text: '',
-      correct_answer: '',
-      image_1: '',
-      image_2: '',
-      image_3: '',
-      image_4: '',
-      image_5: ''
-    });
-    setEditingQuestion(null);
-    setImageSourceType({
-      image_1: 'url',
-      image_2: 'url',
-      image_3: 'url',
-      image_4: 'url',
-      image_5: 'url'
+      await refreshSets();
+      selectSet(data.question_set_id);
+      setNewSetName(null);
     });
   };
 
-  const handleEditQuestion = (question) => {
-    setQuestionForm({
+  const deleteSet = (set) => {
+    if (!window.confirm('Delete "' + set.name + '" and all its questions?')) return;
+
+    mutate(async () => {
+      await request('/api/question-sets/' + set.id, { method: 'DELETE' });
+      const sets = await refreshSets();
+      if (selectedSetId === set.id) selectSet(sets[0]?.id || null);
+    });
+  };
+
+  const setDefault = (id) => mutate(async () => {
+    await request('/api/question-sets/' + id + '/default', { method: 'PUT' });
+    await refreshSets();
+  });
+
+  const saveQuestion = (event) => {
+    event.preventDefault();
+    if (!selectedSetId || !draft) return;
+
+    mutate(async () => {
+      const path = '/api/question-sets/' + selectedSetId + '/questions';
+      await request(draft.editing ? path + '/' + draft.day : path, {
+        method: draft.editing ? 'PUT' : 'POST',
+        body: JSON.stringify(questionPayload(draft)),
+      });
+      setDraft(null);
+      await Promise.all([refreshQuestions(selectedSetId), refreshSets()]);
+    });
+  };
+
+  const deleteQuestion = (day) => {
+    if (!window.confirm('Delete the question for Day ' + day + '?')) return;
+
+    mutate(async () => {
+      await request('/api/question-sets/' + selectedSetId + '/questions/' + day, { method: 'DELETE' });
+      await Promise.all([refreshQuestions(selectedSetId), refreshSets()]);
+      if (draft?.editing && draft.day === day) setDraft(null);
+    });
+  };
+
+  const startDraft = (question) => {
+    setDraft(makeDraft(question?.day_number || availableDays[0], question));
+    requestAnimationFrame(() => editorHeading.current?.focus());
+  };
+
+  const updateDraft = (key, value) => setDraft(current => ({ ...current, [key]: value }));
+
+  const updatePicture = (index, picture) => {
+    setDraft(current => ({
+      ...current,
+      pictures: current.pictures.map((existing, position) => position === index ? picture : existing),
+    }));
+  };
+
+  const showPreview = (question) => {
+    const images = pictureFields.map(field => question[field]?.trim()).filter(Boolean).map(value => {
+      const path = localImagePath(value);
+      return path ? API_URL + path : value;
+    });
+
+    setPreview({
       day_number: question.day_number,
-      question_text: question.question_text,
-      correct_answer: question.correct_answer,
-      image_1: question.image_1 || '',
-      image_2: question.image_2 || '',
-      image_3: question.image_3 || '',
-      image_4: question.image_4 || '',
-      image_5: question.image_5 || ''
+      question_text: question.question_text.trim() || 'Your question will appear here.',
+      images,
+      video_url: videoPreviewUrl(question.video_url),
     });
-    
-    // Detect if images are local or external URLs
-    const newImageSourceType = {};
-    for (let i = 1; i <= 5; i++) {
-      const imageUrl = question[`image_${i}`] || '';
-      // If URL starts with /images/, it's local, otherwise it's external
-      newImageSourceType[`image_${i}`] = imageUrl.startsWith('/images/') ? 'local' : 'url';
-    }
-    setImageSourceType(newImageSourceType);
-    
-    setEditingQuestion(question);
-    setShowQuestionForm(true);
-  };
-
-  const handleUpdateQuestion = async (e) => {
-    e.preventDefault();
-    if (!selectedSet || !editingQuestion) return;
-
-    try {
-      const response = await fetchAuthAPI(
-        `${API_URL}/api/question-sets/${selectedSet.id}/questions/${editingQuestion.day_number}`,
-        {
-          method: 'PUT',
-          body: JSON.stringify(questionForm)
-        }
-      );
-
-      if (response.ok) {
-        await fetchQuestions(selectedSet.id);
-        await fetchQuestionSets();
-        resetQuestionForm();
-        setShowQuestionForm(false);
-      } else {
-        const errorData = await response.json();
-        setError(errorData.detail || 'Failed to update question');
-      }
-    } catch (err) {
-      console.error('Error updating question:', err);
-      setError('Failed to update question');
-    }
-  };
-
-  const handleDeleteQuestion = async (dayNumber) => {
-    if (!window.confirm(`Are you sure you want to delete the question for Day ${dayNumber}?`)) {
-      return;
-    }
-
-    try {
-      const response = await fetchAuthAPI(
-        `${API_URL}/api/question-sets/${selectedSet.id}/questions/${dayNumber}`,
-        {
-          method: 'DELETE'
-        }
-      );
-
-      if (response.ok) {
-        await fetchQuestions(selectedSet.id);
-        await fetchQuestionSets(); // Refresh to update question count
-      } else {
-        const errorData = await response.json();
-        setError(errorData.detail || 'Failed to delete question');
-      }
-    } catch (err) {
-      console.error('Error deleting question:', err);
-      setError('Failed to delete question');
-    }
-  };
-
-  const getAvailableDays = () => {
-    const usedDays = questions.map(q => q.day_number);
-    const allDays = Array.from({ length: 24 }, (_, i) => i + 1);
-    return allDays.filter(day => !usedDays.includes(day));
   };
 
   return (
-    <div className="question-manager-page">
-      <div className="snow-overlay"></div>
-      
-      <div className="question-manager-container">
-        {/* Header */}
-        <div className="manager-header">
-          <button className="back-button" onClick={onBack}>
-            ← Back to Dashboard
-          </button>
-          <h1>📝 Question Manager</h1>
-        </div>
+    <>
+      <main className="question-manager-page">
+        <div className="manager-shell">
+          <header className="manager-title">
+            <button type="button" className="manager-button manager-back" onClick={onBack}>← Dashboard</button>
+            <h1>Question Manager</h1>
+          </header>
 
-        {error && (
-          <div className="manager-error">
-            {error}
-            <button onClick={() => setError('')}>×</button>
-          </div>
-        )}
-
-        <div className="manager-content">
-          {/* Left Panel - Question Sets */}
-          <div className="sets-panel">
-            <div className="panel-header">
-              <h2>Question Sets</h2>
-              <button 
-                className="new-set-button"
-                onClick={() => setShowNewSetForm(!showNewSetForm)}
-              >
-                + New Set
-              </button>
+          {error && (
+            <div className="manager-error" role="alert">
+              <span>{error}</span>
+              <button type="button" className="manager-button" onClick={() => setError('')}>Dismiss</button>
             </div>
+          )}
 
-            {showNewSetForm && (
-              <form className="new-set-form" onSubmit={handleCreateSet}>
-                <input
-                  type="text"
-                  value={newSetName}
-                  onChange={(e) => setNewSetName(e.target.value)}
-                  placeholder="Question Set Name"
-                  required
-                />
-                <div className="form-buttons">
-                  <button type="submit">Create</button>
-                  <button type="button" onClick={() => {
-                    setShowNewSetForm(false);
-                    setNewSetName('');
-                  }}>Cancel</button>
-                </div>
-              </form>
-            )}
+          <div className="manager-layout">
+            <aside className="manager-panel manager-sets">
+              <div className="manager-panel-header">
+                <h2>Question sets</h2>
+                <button type="button" className="manager-button" onClick={() => setNewSetName('')} disabled={saving || newSetName !== null}>
+                  New set
+                </button>
+              </div>
 
-            <div className="sets-list">
-              {loading ? (
-                <p className="loading-text">Loading...</p>
-              ) : questionSets.length === 0 ? (
-                <p className="empty-text">No question sets yet. Create one above!</p>
-              ) : (
-                questionSets.map(set => (
-                  <div 
-                    key={set.id}
-                    className={`set-item ${selectedSet?.id === set.id ? 'active' : ''}`}
-                    onClick={() => setSelectedSet(set)}
-                  >
-                    <div className="set-info">
-                      <div className="set-name">
-                        {set.name}
-                        {set.is_default && <span className="default-badge">⭐ Default</span>}
-                      </div>
-                      <div className="set-count">{set.question_count}/24 questions</div>
+              {newSetName !== null && (
+                <form className="manager-new-set" onSubmit={createSet}>
+                  <label htmlFor="manager-set-name">Set name</label>
+                  <input id="manager-set-name" value={newSetName} onChange={event => setNewSetName(event.target.value)} required autoFocus />
+                  <div className="manager-actions">
+                    <button type="submit" className="manager-button manager-primary" disabled={saving}>Create</button>
+                    <button type="button" className="manager-button" onClick={() => setNewSetName(null)} disabled={saving}>Cancel</button>
+                  </div>
+                </form>
+              )}
+
+              {loadingSets ? <p className="manager-muted">Loading sets…</p> : (
+                <ul className="manager-set-list">
+                  {questionSets.map(set => (
+                    <li key={set.id}>
+                      <button
+                        type="button"
+                        className="manager-set-button"
+                        aria-pressed={selectedSetId === set.id}
+                        onClick={() => selectSet(set.id)}
+                        disabled={saving}
+                      >
+                        <span>{set.name}</span>
+                        <small>{set.question_count}/24{set.is_default ? ' · Default' : ''}</small>
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </aside>
+
+            <section className="manager-panel manager-questions" aria-label="Questions">
+              {selectedSet ? (
+                <>
+                  <header className="manager-panel-header manager-questions-header">
+                    <div>
+                      <h2>{selectedSet.name}</h2>
+                      <p className="manager-muted">{selectedSet.question_count} of 24 doors set up</p>
                     </div>
-                    <div className="set-actions">
-                      {!set.is_default && (
-                        <button 
-                          className="set-action-btn"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            handleSetDefault(set.id);
-                          }}
-                          title="Set as default"
-                        >
-                          ⭐
+                    <div className="manager-actions">
+                      {!selectedSet.is_default && (
+                        <button type="button" className="manager-button" onClick={() => setDefault(selectedSet.id)} disabled={saving}>
+                          Set as default
                         </button>
                       )}
-                      <button 
-                        className="set-action-btn delete"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          handleDeleteSet(set.id);
-                        }}
-                        title="Delete set"
+                      <button type="button" className="manager-button manager-danger" onClick={() => deleteSet(selectedSet)} disabled={saving}>
+                        Delete set
+                      </button>
+                      <button
+                        type="button"
+                        className="manager-button manager-primary"
+                        onClick={() => startDraft()}
+                        disabled={saving || loadingQuestions || !availableDays.length || Boolean(draft)}
                       >
-                        🗑️
+                        Add question
                       </button>
                     </div>
-                  </div>
-                ))
-              )}
-            </div>
-          </div>
+                  </header>
 
-          {/* Right Panel - Questions */}
-          <div className="questions-panel">
-            {selectedSet ? (
-              <>
-                <div className="panel-header">
-                  <h2>Questions for "{selectedSet.name}"</h2>
-                  <button 
-                    className="add-question-button"
-                    onClick={() => {
-                      const availableDays = getAvailableDays();
-                      if (availableDays.length > 0) {
-                        setQuestionForm({...questionForm, day_number: availableDays[0]});
-                      }
-                      setShowQuestionForm(!showQuestionForm);
-                    }}
-                    disabled={questions.length >= 24}
-                  >
-                    + Add Question
-                  </button>
-                </div>
+                  {draft && (
+                    <form className="manager-editor" onSubmit={saveQuestion}>
+                      <header className="manager-editor-header">
+                        <h3 ref={editorHeading} tabIndex={-1}>{draft.editing ? 'Edit question' : 'New question'}</h3>
+                        <div className="manager-day-field">
+                          <label htmlFor="manager-question-day">Door</label>
+                          <select
+                            id="manager-question-day"
+                            value={draft.day}
+                            onChange={event => updateDraft('day', Number(event.target.value))}
+                            disabled={draft.editing || saving}
+                          >
+                            {(draft.editing ? [draft.day] : availableDays).map(day => (
+                              <option key={day} value={day}>Day {day}</option>
+                            ))}
+                          </select>
+                        </div>
+                      </header>
 
-                {showQuestionForm && (
-                  <form className="question-form" onSubmit={handleSaveQuestion}>
-                    <h3>{editingQuestion ? `Edit Question for Day ${editingQuestion.day_number}` : 'Add New Question'}</h3>
-                    
-                    <div className="form-group">
-                      <label>Day Number (1-24)</label>
-                      <select
-                        value={questionForm.day_number}
-                        onChange={(e) => setQuestionForm({...questionForm, day_number: parseInt(e.target.value)})}
-                        required
-                        disabled={editingQuestion !== null}
-                      >
-                        {editingQuestion ? (
-                          <option value={questionForm.day_number}>Day {questionForm.day_number}</option>
-                        ) : (
-                          getAvailableDays().map(day => (
-                            <option key={day} value={day}>Day {day}</option>
-                          ))
-                        )}
-                      </select>
-                    </div>
-
-                    <div className="form-group">
-                      <label>Question Text</label>
-                      <textarea
-                        value={questionForm.question_text}
-                        onChange={(e) => setQuestionForm({...questionForm, question_text: e.target.value})}
-                        placeholder="Enter your question..."
-                        required
-                        rows="3"
-                      />
-                    </div>
-
-                    <div className="form-group">
-                      <label>Correct Answer</label>
-                      <input
-                        type="text"
-                        value={questionForm.correct_answer}
-                        onChange={(e) => setQuestionForm({...questionForm, correct_answer: e.target.value})}
-                        placeholder="Enter the correct answer"
-                        required
-                      />
-                    </div>
-
-                    <div className="form-group">
-                      <label>Image URLs (Optional)</label>
-                      <p className="image-hint">Choose local images from the backend folder or enter external URLs</p>
-                      {[1, 2, 3, 4, 5].map(num => (
-                        <div key={num} className="image-input-group">
-                          <div className="image-source-toggle">
-                            <label className="radio-label">
-                              <input
-                                type="radio"
-                                name={`image_${num}_source`}
-                                value="local"
-                                checked={imageSourceType[`image_${num}`] === 'local'}
-                                onChange={() => setImageSourceType({...imageSourceType, [`image_${num}`]: 'local'})}
-                              />
-                              <span>Local Image</span>
-                            </label>
-                            <label className="radio-label">
-                              <input
-                                type="radio"
-                                name={`image_${num}_source`}
-                                value="url"
-                                checked={imageSourceType[`image_${num}`] === 'url'}
-                                onChange={() => setImageSourceType({...imageSourceType, [`image_${num}`]: 'url'})}
-                              />
-                              <span>External URL</span>
-                            </label>
-                          </div>
-                          
-                          {imageSourceType[`image_${num}`] === 'local' ? (
-                            <select
-                              value={questionForm[`image_${num}`]}
-                              onChange={(e) => setQuestionForm({...questionForm, [`image_${num}`]: e.target.value})}
-                              className="image-select"
+                      <fieldset className="manager-stage" disabled={saving}>
+                        <legend>When the door opens</legend>
+                        <div className="manager-stage-body">
+                          <p className="manager-muted">Optional pictures or a video to introduce the question.</p>
+                          <div className="manager-picture-heading">
+                            <h4>Pictures</h4>
+                            <button
+                              type="button"
+                              className="manager-button"
+                              disabled={draft.pictures.length >= pictureFields.length}
+                              onClick={() => updateDraft('pictures', [
+                                ...draft.pictures,
+                                { source: availableImages.length ? 'local' : 'url', value: '' },
+                              ])}
                             >
-                              <option value="">-- Select Image {num} --</option>
-                              {availableImages.map(img => (
-                                <option key={img.name} value={img.url}>
-                                  {img.name}
-                                </option>
-                              ))}
-                            </select>
-                          ) : (
+                              Add picture
+                            </button>
+                          </div>
+                          {draft.pictures.map((picture, index) => {
+                            const localPath = localImagePath(picture.value) || '';
+                            return (
+                              <div className="manager-picture-row" key={index}>
+                                <select
+                                  aria-label={'Source for picture ' + (index + 1)}
+                                  value={picture.source}
+                                  onChange={event => updatePicture(index, { source: event.target.value, value: '' })}
+                                >
+                                  <option value="local">Local picture</option>
+                                  <option value="url">Picture link</option>
+                                </select>
+                                {picture.source === 'local' ? (
+                                  <select
+                                    aria-label={'Local picture ' + (index + 1)}
+                                    value={localPath}
+                                    onChange={event => updatePicture(index, { ...picture, value: event.target.value })}
+                                  >
+                                    <option value="">Choose a picture</option>
+                                    {localPath && !availableImages.some(image => image.url === localPath) && (
+                                      <option value={localPath}>{localPath.split('/').pop()}</option>
+                                    )}
+                                    {availableImages.map(image => <option key={image.url} value={image.url}>{image.name}</option>)}
+                                  </select>
+                                ) : (
+                                  <input
+                                    type="url"
+                                    aria-label={'Picture link ' + (index + 1)}
+                                    placeholder="https://…"
+                                    value={picture.value}
+                                    onChange={event => updatePicture(index, { ...picture, value: event.target.value })}
+                                  />
+                                )}
+                                <button
+                                  type="button"
+                                  className="manager-button manager-danger"
+                                  aria-label={'Remove picture ' + (index + 1)}
+                                  onClick={() => updateDraft('pictures', draft.pictures.filter((_, position) => position !== index))}
+                                >
+                                  Remove
+                                </button>
+                              </div>
+                            );
+                          })}
+
+                          <div className="manager-field">
+                            <label htmlFor="manager-video">Video link</label>
                             <input
+                              id="manager-video"
                               type="url"
-                              value={questionForm[`image_${num}`]}
-                              onChange={(e) => setQuestionForm({...questionForm, [`image_${num}`]: e.target.value})}
-                              placeholder={`Image ${num} external URL (https://...)`}
-                              className="image-url-input"
+                              pattern="https?://.+"
+                              placeholder="https://…"
+                              value={draft.video}
+                              onChange={event => updateDraft('video', event.target.value)}
+                              aria-describedby="manager-video-hint"
                             />
-                          )}
-                        </div>
-                      ))}
-                    </div>
-
-                    <div className="form-buttons">
-                      <button type="submit" className="save-btn">
-                        {editingQuestion ? 'Update Question' : 'Save Question'}
-                      </button>
-                      <button type="button" className="cancel-btn" onClick={() => {
-                        setShowQuestionForm(false);
-                        resetQuestionForm();
-                      }}>Cancel</button>
-                    </div>
-                  </form>
-                )}
-
-                <div className="questions-list">
-                  {questions.length === 0 ? (
-                    <p className="empty-text">No questions in this set yet. Add one above!</p>
-                  ) : (
-                    <div className="questions-grid">
-                      {questions.sort((a, b) => a.day_number - b.day_number).map(q => (
-                        <div key={q.id} className="question-card">
-                          <div className="question-card-header">
-                            <div className="question-day">Day {q.day_number}</div>
-                            <div className="question-card-actions">
-                              <button 
-                                className="edit-question-btn"
-                                onClick={() => handleEditQuestion(q)}
-                                title="Edit this question"
-                              >
-                                ✏️
-                              </button>
-                              <button 
-                                className="delete-question-btn"
-                                onClick={() => handleDeleteQuestion(q.day_number)}
-                                title="Delete this question"
-                              >
-                                🗑️
-                              </button>
-                            </div>
+                            <p className="manager-muted" id="manager-video-hint">YouTube or a direct MP4 or WebM link.</p>
                           </div>
-                          <div className="question-text">{q.question_text}</div>
-                          <div className="question-answer">
-                            <strong>Answer:</strong> {q.correct_answer}
-                          </div>
-                          {q.images && q.images.length > 0 && (
-                            <div className="question-images">
-                              📷 {q.images.length} image(s)
-                            </div>
-                          )}
                         </div>
-                      ))}
-                    </div>
+                      </fieldset>
+
+                      <fieldset className="manager-stage" disabled={saving}>
+                        <legend>When you reveal the question</legend>
+                        <div className="manager-stage-body">
+                          <div className="manager-field">
+                            <label htmlFor="manager-prompt">Question</label>
+                            <textarea id="manager-prompt" rows={3} value={draft.prompt} onChange={event => updateDraft('prompt', event.target.value)} required />
+                          </div>
+                          <div className="manager-field">
+                            <label htmlFor="manager-answer">Correct answer</label>
+                            <input id="manager-answer" value={draft.answer} onChange={event => updateDraft('answer', event.target.value)} required />
+                          </div>
+                        </div>
+                      </fieldset>
+
+                      <footer className="manager-editor-footer">
+                        <button type="button" className="manager-button manager-preview-button" onClick={() => showPreview(questionPayload(draft))} disabled={saving}>
+                          Preview door
+                        </button>
+                        <div className="manager-actions">
+                          <button type="button" className="manager-button" onClick={() => setDraft(null)} disabled={saving}>Cancel</button>
+                          <button type="submit" className="manager-button manager-primary" disabled={saving}>
+                            {saving ? 'Saving…' : 'Save question'}
+                          </button>
+                        </div>
+                      </footer>
+                    </form>
                   )}
-                </div>
 
-                {questions.length < 24 && (
-                  <div className="progress-info">
-                    {questions.length}/24 questions complete
-                    <div className="progress-bar">
-                      <div 
-                        className="progress-fill" 
-                        style={{width: `${(questions.length / 24) * 100}%`}}
-                      />
-                    </div>
-                  </div>
-                )}
-              </>
-            ) : (
-              <div className="no-set-selected">
-                <p>👈 Select a question set to view and manage questions</p>
-              </div>
-            )}
+                  {loadingQuestions ? <p className="manager-muted manager-empty">Loading questions…</p> : (
+                    questions.length ? (
+                      <ul className="manager-question-list">
+                        {questions.map(question => {
+                          const photoCount = question.images?.length || 0;
+                          const media = [photoCount ? photoCount + (photoCount === 1 ? ' picture' : ' pictures') : '', question.video_url ? 'Video' : ''].filter(Boolean).join(' · ');
+                          return (
+                            <li key={question.id} className="manager-question-row">
+                              <div className="manager-question-info">
+                                <h3>Day {question.day_number}</h3>
+                                <p>{question.question_text}</p>
+                                <div className="manager-question-meta">
+                                  <span>Answer <strong>{question.correct_answer}</strong></span>
+                                  {media && <span>{media}</span>}
+                                </div>
+                              </div>
+                              <div className="manager-actions">
+                                <button type="button" className="manager-button manager-preview-button" aria-label={'Preview day ' + question.day_number} onClick={() => showPreview(question)} disabled={saving}>
+                                  Preview
+                                </button>
+                                <button type="button" className="manager-button" aria-label={'Edit day ' + question.day_number} onClick={() => startDraft(question)} disabled={saving || Boolean(draft)}>
+                                  Edit
+                                </button>
+                                <button type="button" className="manager-button manager-danger" aria-label={'Delete day ' + question.day_number} onClick={() => deleteQuestion(question.day_number)} disabled={saving}>
+                                  Delete
+                                </button>
+                              </div>
+                            </li>
+                          );
+                        })}
+                      </ul>
+                    ) : (
+                      !draft && <p className="manager-muted manager-empty">Add a question to set up your first door.</p>
+                    )
+                  )}
+                </>
+              ) : (
+                <p className="manager-muted manager-empty">{loadingSets ? 'Loading sets…' : 'Create a question set to start adding doors.'}</p>
+              )}
+            </section>
           </div>
         </div>
-      </div>
-    </div>
+      </main>
+
+      {preview && <QuestionPreview question={preview} onClose={() => setPreview(null)} />}
+    </>
   );
 }
 

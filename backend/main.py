@@ -1,15 +1,18 @@
-from fastapi import FastAPI, HTTPException, Depends, status, Request
+from fastapi import FastAPI, HTTPException, Depends, Header, status, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import Response
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse
-from pydantic import BaseModel, EmailStr
+from pydantic import BaseModel, EmailStr, field_validator
 from typing import List, Optional
+from contextlib import closing
+from urllib.parse import urlsplit
 import uuid
 from datetime import datetime, timedelta
 import sqlite3
 import os
+import logging
 from dotenv import load_dotenv
 import bcrypt
 import jwt
@@ -17,9 +20,11 @@ import ollama
 import re
 from pathlib import Path
 from answer_validator import validate_answer, get_validation_rule, ValidationRule
+from team_draw import init_team_tables, load_draw, everyone_joined, require_team_device, team_router
 
 # Load environment variables from .env file
 load_dotenv()
+logger = logging.getLogger(__name__)
 
 # JWT Configuration
 SECRET_KEY = os.getenv("SECRET_KEY", "your-secret-key-change-this-in-production")
@@ -32,6 +37,7 @@ USE_OLLAMA = os.getenv("USE_OLLAMA", "true").lower() == "true"
 OLLAMA_CONFIDENCE_THRESHOLD = int(os.getenv("OLLAMA_CONFIDENCE_THRESHOLD", "80"))  # 80% minimum confidence
 
 security = HTTPBearer()
+optional_security = HTTPBearer(auto_error=False)
 
 app = FastAPI()
 
@@ -83,11 +89,10 @@ def get_full_image_url(image_path: str, request) -> str:
     if image_path.startswith('http://') or image_path.startswith('https://'):
         return image_path
     
-    # If it's a relative path starting with /images/, convert to API endpoint
-    if image_path.startswith('/images/'):
-        base_url = str(request.base_url).rstrip('/')
-        filename = image_path.replace('/images/', '')
-        return f"{base_url}/api/image/{filename}"
+    for prefix in ("/images/", "/api/image/"):
+        if image_path.startswith(prefix):
+            base_url = str(request.base_url).rstrip("/")
+            return f"{base_url}/api/image/{image_path[len(prefix):]}"
     
     return image_path
 
@@ -95,6 +100,7 @@ def init_db():
     """Initialize the database with all required tables"""
     conn = sqlite3.connect(DB_PATH)
     cursor = conn.cursor()
+    cursor.execute("BEGIN IMMEDIATE")
     
     # Create users table
     cursor.execute("""
@@ -119,6 +125,7 @@ def init_db():
             image_3 TEXT,
             image_4 TEXT,
             image_5 TEXT,
+            video_url TEXT,
             created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
         )
     """)
@@ -148,6 +155,7 @@ def init_db():
             image_3 TEXT,
             image_4 TEXT,
             image_5 TEXT,
+            video_url TEXT,
             created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
             FOREIGN KEY (question_set_id) REFERENCES custom_question_sets(id),
             UNIQUE(question_set_id, day_number)
@@ -199,6 +207,29 @@ def init_db():
             FOREIGN KEY (player_id) REFERENCES players(id),
             UNIQUE(player_id, quiz_id, day_number)
         )
+    """)
+
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS quiz_question_reveals (
+            quiz_id TEXT NOT NULL,
+            day_number INTEGER NOT NULL,
+            PRIMARY KEY (quiz_id, day_number),
+            FOREIGN KEY (quiz_id) REFERENCES quizzes(id) ON DELETE CASCADE
+        )
+    """)
+
+    init_team_tables(cursor)
+
+    for table in ("questions", "custom_questions"):
+        cursor.execute(f"PRAGMA table_info({table})")
+        if not any(column[1] == "video_url" for column in cursor.fetchall()):
+            cursor.execute(f"ALTER TABLE {table} ADD COLUMN video_url TEXT")
+
+    # Rounds that already had answers were visible before host-controlled reveals.
+    cursor.execute("""
+        INSERT OR IGNORE INTO quiz_question_reveals (quiz_id, day_number)
+        SELECT DISTINCT answers.quiz_id, answers.day_number
+        FROM player_answers AS answers JOIN quizzes ON quizzes.id = answers.quiz_id
     """)
     
     # Migration: Add missing columns to existing player_answers table if they don't exist
@@ -270,6 +301,18 @@ class Question(BaseModel):
     image_3: Optional[str] = None
     image_4: Optional[str] = None
     image_5: Optional[str] = None
+    video_url: Optional[str] = None
+
+    @field_validator("video_url")
+    @classmethod
+    def validate_video_url(cls, value: Optional[str]) -> Optional[str]:
+        if not value or not value.strip():
+            return None
+        value = value.strip()
+        parsed = urlsplit(value)
+        if parsed.scheme not in ("http", "https") or not parsed.hostname:
+            raise ValueError("Use an HTTP or HTTPS video URL")
+        return value
 
 class CustomQuestionSetCreate(BaseModel):
     name: str
@@ -319,6 +362,9 @@ def verify_token(credentials: HTTPAuthorizationCredentials = Depends(security)) 
             detail="Invalid token"
         )
 
+app.include_router(team_router(lambda: DB_PATH, verify_token))
+
+
 def check_answer_with_ai(player_answer: str, correct_answer: str, day_number: int = None) -> dict:
     """
     Check if player's answer matches the correct answer.
@@ -327,14 +373,12 @@ def check_answer_with_ai(player_answer: str, correct_answer: str, day_number: in
     """
     # Try rule-based validation first if we have a rule for this day
     if day_number is not None:
-        validation_rule = get_validation_rule(day_number)
+        validation_rule = get_validation_rule(day_number, correct_answer)
         if validation_rule:
-            print(f"📋 RULE-BASED CHECK (Day {day_number}) - Player: '{player_answer}'")
             result = validate_answer(player_answer, validation_rule)
             
             # If rule-based validation worked, return the result
             if result is not None:
-                print(f"{'✓' if result['is_correct'] else '✗'} {result['reasoning']}")
                 return {
                     "is_match": result["is_correct"],
                     "confidence": result["confidence"],
@@ -342,22 +386,15 @@ def check_answer_with_ai(player_answer: str, correct_answer: str, day_number: in
                     "method": result["method"]
                 }
             
-            # If result is None, fall through to AI validation
-            print(f"⚠️ Rule returned None, falling back to AI for day {day_number}")
-    
     # Fallback: check for exact match (fast path)
     is_exact = player_answer.strip().lower() == correct_answer.strip().lower()
     if is_exact:
-        print(f"✓ EXACT MATCH - Player: '{player_answer}' | Correct: '{correct_answer}'")
         return {
             "is_match": True,
             "confidence": 100,
             "reasoning": "Exact match",
             "method": "exact"
         }
-    
-    # Not an exact match - check if AI is enabled
-    print(f"🤖 AI CHECK - Player: '{player_answer}' | Correct: '{correct_answer}' | USE_OLLAMA: {USE_OLLAMA}")
     
     if not USE_OLLAMA:
         # Ollama is disabled, return no match
@@ -406,7 +443,6 @@ REASONING: Same list items in different order with minor spelling variations"""
         )
         
         response_text = response['message']['content'].strip()
-        print(f"AI RESPONSE: {response_text}")
         
         # Parse the response
         match_line = re.search(r'MATCH:\s*(YES|NO)', response_text, re.IGNORECASE)
@@ -433,7 +469,7 @@ REASONING: Same list items in different order with minor spelling variations"""
         }
         
     except Exception as e:
-        print(f"Ollama error: {e}. Falling back to exact match.")
+        logger.warning("Ollama answer check failed (%s). Using exact matching.", type(e).__name__)
         # Fallback to exact match on error
         is_exact = player_answer.strip().lower() == correct_answer.strip().lower()
         return {
@@ -579,29 +615,32 @@ def create_quiz(quiz_data: Optional[QuizCreate] = None, user_data: dict = Depend
         "host_id": host_id,
         "user_id": user_data["user_id"],
         "question_set_id": question_set_id,
+        "mode": "solo",
         "join_link": f"{FRONTEND_URL}/join/{quiz_id}"
     }
 
 @app.get("/api/quiz/{quiz_id}/check")
 def check_quiz_exists(quiz_id: str):
     """Public endpoint to check if a quiz exists (for join page)"""
-    conn = sqlite3.connect(DB_PATH)
-    cursor = conn.cursor()
-    
-    cursor.execute("""
-        SELECT id, started FROM quizzes WHERE id = ?
-    """, (quiz_id,))
-    
-    row = cursor.fetchone()
-    conn.close()
-    
-    if not row:
-        raise HTTPException(status_code=404, detail="Quiz not found")
-    
-    return {
-        "id": row[0],
-        "started": bool(row[1])
-    }
+    with closing(sqlite3.connect(DB_PATH)) as conn:
+        row = conn.execute("SELECT id, started FROM quizzes WHERE id = ?", (quiz_id,)).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="Quiz not found")
+        draw = load_draw(conn, quiz_id)
+        signup_open = not draw or draw["stage"] == "join"
+        result = {
+            "id": row[0],
+            "started": bool(row[1]),
+            "mode": "team" if draw else "solo",
+            "signup_open": signup_open,
+        }
+        if draw and signup_open:
+            result["team_numbers"] = [
+                number for (number,) in conn.execute(
+                    "SELECT team_number FROM quiz_teams WHERE quiz_id = ? ORDER BY team_number", (quiz_id,),
+                )
+            ]
+        return result
 
 @app.get("/api/quiz/{quiz_id}")
 def get_quiz(quiz_id: str, user_data: dict = Depends(verify_token)):
@@ -615,6 +654,7 @@ def get_quiz(quiz_id: str, user_data: dict = Depends(verify_token)):
     """, (quiz_id,))
     
     row = cursor.fetchone()
+    draw = load_draw(conn, quiz_id) if row else None
     conn.close()
     
     if not row:
@@ -629,7 +669,9 @@ def get_quiz(quiz_id: str, user_data: dict = Depends(verify_token)):
         "user_id": row[1],
         "created_at": row[2],
         "started": bool(row[3]),
-        "question_set_id": row[4]
+        "question_set_id": row[4],
+        "mode": "team" if draw else "solo",
+        "join_link": f"{FRONTEND_URL}/join/{quiz_id}",
     }
 
 @app.post("/api/quiz/{quiz_id}/join")
@@ -637,6 +679,7 @@ def join_quiz(quiz_id: str, player: Player):
     """Add a player to the quiz or rejoin with existing username"""
     conn = sqlite3.connect(DB_PATH)
     cursor = conn.cursor()
+    cursor.execute("BEGIN IMMEDIATE")
     
     # Check if quiz exists
     cursor.execute("SELECT started FROM quizzes WHERE id = ?", (quiz_id,))
@@ -645,6 +688,9 @@ def join_quiz(quiz_id: str, player: Player):
     if not quiz_row:
         conn.close()
         raise HTTPException(status_code=404, detail="Quiz not found")
+    if load_draw(conn, quiz_id):
+        conn.close()
+        raise HTTPException(409, "This quiz uses team signup.")
     
     # Check if username already exists in this quiz
     cursor.execute("""
@@ -661,6 +707,7 @@ def join_quiz(quiz_id: str, player: Player):
             "username": player.username,
             "quiz_id": quiz_id,
             "score": existing_player[1],
+            "started": bool(quiz_row[0]),
             "rejoined": True
         }
     
@@ -684,6 +731,7 @@ def join_quiz(quiz_id: str, player: Player):
         "username": player.username,
         "quiz_id": quiz_id,
         "score": 0,
+        "started": False,
         "rejoined": False
     }
 
@@ -724,26 +772,40 @@ def get_players(quiz_id: str):
     return {"players": players}
 
 @app.get("/api/quiz/{quiz_id}/leaderboard")
-def get_leaderboard(quiz_id: str):
-    """Get leaderboard for a quiz with players ranked by score"""
-    conn = sqlite3.connect(DB_PATH)
-    cursor = conn.cursor()
-    
-    # Check if quiz exists
-    cursor.execute("SELECT id FROM quizzes WHERE id = ?", (quiz_id,))
-    if not cursor.fetchone():
-        conn.close()
-        raise HTTPException(status_code=404, detail="Quiz not found")
-    
-    # Get all players ranked by score (highest first)
-    cursor.execute("""
-        SELECT id, username, score
-        FROM players WHERE quiz_id = ?
-        ORDER BY score DESC, joined_at ASC
-    """, (quiz_id,))
-    
-    rows = cursor.fetchall()
-    conn.close()
+def get_leaderboard(quiz_id: str, request: Request):
+    """Get ranked players and the calendar previews for days they have all answered."""
+    with closing(sqlite3.connect(DB_PATH)) as conn:
+        cursor = conn.cursor()
+        cursor.execute("BEGIN")
+        cursor.execute("SELECT question_set_id FROM quizzes WHERE id = ?", (quiz_id,))
+        quiz = cursor.fetchone()
+        if not quiz:
+            raise HTTPException(status_code=404, detail="Quiz not found")
+
+        cursor.execute("""
+            SELECT id, username, score
+            FROM players WHERE quiz_id = ?
+            ORDER BY score DESC, joined_at ASC
+        """, (quiz_id,))
+        rows = cursor.fetchall()
+        completed_days = {}
+
+        if rows:
+            cursor.execute("""
+                SELECT answers.day_number
+                FROM player_answers AS answers
+                JOIN players ON players.id = answers.player_id AND players.quiz_id = answers.quiz_id
+                WHERE answers.quiz_id = ?
+                GROUP BY answers.day_number
+                HAVING COUNT(DISTINCT answers.player_id) = ?
+            """, (quiz_id, len(rows)))
+            for (day_number,) in cursor.fetchall():
+                question = get_question_for_day(cursor, day_number, quiz[0])
+                image = next((image for image in question[3:8] if image), None) if question else None
+                completed_days[day_number] = {
+                    "image_url": get_full_image_url(image, request),
+                    "has_video": bool(question and question[8]),
+                }
     
     leaderboard = []
     current_rank = 1
@@ -758,42 +820,32 @@ def get_leaderboard(quiz_id: str):
         if idx + 1 < len(rows) and rows[idx + 1][2] != row[2]:
             current_rank = idx + 2
     
-    return {"leaderboard": leaderboard}
+    return {"leaderboard": leaderboard, "completed_days": completed_days}
 
 @app.post("/api/quiz/{quiz_id}/start")
-def start_quiz(quiz_id: str, host_id: str):
-    """Start the quiz (only host can start)"""
-    conn = sqlite3.connect(DB_PATH)
-    cursor = conn.cursor()
-    
-    # Get quiz details
-    cursor.execute("""
-        SELECT host_id, started FROM quizzes WHERE id = ?
-    """, (quiz_id,))
-    
-    quiz_row = cursor.fetchone()
-    
-    if not quiz_row:
-        conn.close()
-        raise HTTPException(status_code=404, detail="Quiz not found")
-    
-    if quiz_row[0] != host_id:
-        conn.close()
-        raise HTTPException(status_code=403, detail="Only host can start the quiz")
-    
-    # Check if there are players
-    cursor.execute("SELECT COUNT(*) FROM players WHERE quiz_id = ?", (quiz_id,))
-    player_count = cursor.fetchone()[0]
-    
-    if player_count == 0:
-        conn.close()
-        raise HTTPException(status_code=400, detail="Need at least one player to start")
-    
-    # Start the quiz
-    cursor.execute("UPDATE quizzes SET started = 1 WHERE id = ?", (quiz_id,))
-    conn.commit()
-    conn.close()
-    
+def start_quiz(
+    quiz_id: str, host_id: Optional[str] = None,
+    credentials: Optional[HTTPAuthorizationCredentials] = Depends(optional_security),
+):
+    with closing(sqlite3.connect(DB_PATH)) as db, db:
+        db.execute("BEGIN IMMEDIATE")
+        quiz = db.execute("SELECT host_id, user_id FROM quizzes WHERE id = ?", (quiz_id,)).fetchone()
+        if not quiz:
+            raise HTTPException(404, "Quiz not found")
+        draw = load_draw(db, quiz_id)
+        if credentials:
+            owner_id = verify_token(credentials)["user_id"]
+            if not owner_id or owner_id != quiz[1]:
+                raise HTTPException(403, "Only the organizer can start the quiz.")
+        elif draw or host_id != quiz[0]:
+            raise HTTPException(403, "Only the organizer can start the quiz.")
+
+        if draw and not everyone_joined(db, quiz_id, draw):
+            raise HTTPException(409, "Wait until every team has joined.")
+        if not draw and not db.execute("SELECT 1 FROM players WHERE quiz_id = ?", (quiz_id,)).fetchone():
+            raise HTTPException(400, "Need at least one player to start")
+        db.execute("UPDATE quizzes SET started = 1 WHERE id = ?", (quiz_id,))
+
     return {"message": "Quiz started!", "started": True}
 
 @app.put("/api/player/{player_id}/score")
@@ -806,6 +858,9 @@ def update_score(player_id: str, score: int):
     if not cursor.fetchone():
         conn.close()
         raise HTTPException(status_code=404, detail="Player not found")
+    if conn.execute("SELECT 1 FROM quiz_teams WHERE player_id = ?", (player_id,)).fetchone():
+        conn.close()
+        raise HTTPException(403, "Use the organizer's quiz results to update team scores.")
     
     cursor.execute("UPDATE players SET score = ? WHERE id = ?", (score, player_id))
     conn.commit()
@@ -932,10 +987,10 @@ def create_custom_question(set_id: str, question: Question, user_data: dict = De
     try:
         cursor.execute("""
             INSERT INTO custom_questions 
-            (question_set_id, day_number, question_text, correct_answer, image_1, image_2, image_3, image_4, image_5)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            (question_set_id, day_number, question_text, correct_answer, image_1, image_2, image_3, image_4, image_5, video_url)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """, (set_id, question.day_number, question.question_text, question.correct_answer,
-              question.image_1, question.image_2, question.image_3, question.image_4, question.image_5))
+              question.image_1, question.image_2, question.image_3, question.image_4, question.image_5, question.video_url))
         
         conn.commit()
         question_id = cursor.lastrowid
@@ -968,7 +1023,7 @@ def get_custom_questions(set_id: str, request: Request, user_data: dict = Depend
         )
     
     cursor.execute("""
-        SELECT id, day_number, question_text, correct_answer, image_1, image_2, image_3, image_4, image_5
+        SELECT id, day_number, question_text, correct_answer, image_1, image_2, image_3, image_4, image_5, video_url
         FROM custom_questions
         WHERE question_set_id = ?
         ORDER BY day_number
@@ -988,6 +1043,7 @@ def get_custom_questions(set_id: str, request: Request, user_data: dict = Depend
             "image_3": row[6],
             "image_4": row[7],
             "image_5": row[8],
+            "video_url": row[9],
             "images": [get_full_image_url(img, request) for img in [row[4], row[5], row[6], row[7], row[8]] if img]
         }
         for row in rows
@@ -1030,7 +1086,8 @@ def update_custom_question(set_id: str, day_number: int, data: Question, user_da
     cursor.execute("""
         UPDATE custom_questions 
         SET question_text = ?, correct_answer = ?,
-            image_1 = ?, image_2 = ?, image_3 = ?, image_4 = ?, image_5 = ?
+            image_1 = ?, image_2 = ?, image_3 = ?, image_4 = ?, image_5 = ?,
+            video_url = CASE WHEN ? THEN ? ELSE video_url END
         WHERE question_set_id = ? AND day_number = ?
     """, (
         data.question_text,
@@ -1040,6 +1097,8 @@ def update_custom_question(set_id: str, day_number: int, data: Question, user_da
         data.image_3 or None,
         data.image_4 or None,
         data.image_5 or None,
+        "video_url" in data.model_fields_set,
+        data.video_url,
         set_id,
         day_number
     ))
@@ -1234,9 +1293,12 @@ def delete_quiz(quiz_id: str, user_data: dict = Depends(verify_token)):
     cursor.execute("DELETE FROM player_answers WHERE quiz_id = ?", (quiz_id,))
     
     # Delete all players for this quiz
+    cursor.execute("DELETE FROM quiz_teams WHERE quiz_id = ?", (quiz_id,))
+    cursor.execute("DELETE FROM quiz_team_draws WHERE quiz_id = ?", (quiz_id,))
     cursor.execute("DELETE FROM players WHERE quiz_id = ?", (quiz_id,))
     
     # Delete the quiz itself
+    cursor.execute("DELETE FROM quiz_question_reveals WHERE quiz_id = ?", (quiz_id,))
     cursor.execute("DELETE FROM quizzes WHERE id = ?", (quiz_id,))
     
     conn.commit()
@@ -1486,10 +1548,10 @@ def create_question(question: Question):
     
     try:
         cursor.execute("""
-            INSERT INTO questions (day_number, question_text, correct_answer, image_1, image_2, image_3, image_4, image_5)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            INSERT INTO questions (day_number, question_text, correct_answer, image_1, image_2, image_3, image_4, image_5, video_url)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
         """, (question.day_number, question.question_text, question.correct_answer, 
-              question.image_1, question.image_2, question.image_3, question.image_4, question.image_5))
+              question.image_1, question.image_2, question.image_3, question.image_4, question.image_5, question.video_url))
         conn.commit()
         question_id = cursor.lastrowid
         conn.close()
@@ -1498,61 +1560,102 @@ def create_question(question: Question):
         conn.close()
         raise HTTPException(status_code=400, detail="Question for this day already exists")
 
-@app.get("/api/questions/{day_number}")
-def get_question(day_number: int, request: Request, quiz_id: Optional[str] = None):
-    """Get question for a specific day (from custom set if quiz uses one, otherwise standard)"""
-    conn = sqlite3.connect(DB_PATH)
-    cursor = conn.cursor()
-    
-    question_set_id = None
-    
-    # If quiz_id provided, check if it uses a custom question set
-    if quiz_id:
-        cursor.execute("""
-            SELECT question_set_id FROM quizzes WHERE id = ?
-        """, (quiz_id,))
-        quiz_row = cursor.fetchone()
-        if quiz_row:
-            question_set_id = quiz_row[0]
-    
-    # Try to get question from custom set first
+def get_question_for_day(cursor, day_number: int, question_set_id: Optional[str]):
+    fields = "day_number, question_text, correct_answer, image_1, image_2, image_3, image_4, image_5, video_url"
     if question_set_id:
-        cursor.execute("""
-            SELECT day_number, question_text, image_1, image_2, image_3, image_4, image_5
+        cursor.execute(f"""
+            SELECT {fields}
             FROM custom_questions WHERE question_set_id = ? AND day_number = ?
         """, (question_set_id, day_number))
         row = cursor.fetchone()
-    else:
-        row = None
-    
-    # Fall back to standard questions if no custom question found
-    if not row:
-        cursor.execute("""
-            SELECT day_number, question_text, image_1, image_2, image_3, image_4, image_5
-            FROM questions WHERE day_number = ?
-        """, (day_number,))
-        row = cursor.fetchone()
-    
-    conn.close()
-    
+        if row:
+            return row
+
+    cursor.execute(f"SELECT {fields} FROM questions WHERE day_number = ?", (day_number,))
+    return cursor.fetchone()
+
+def get_quiz_question_state(cursor, quiz_id: str, day_number: int):
+    cursor.execute("""
+        SELECT question_set_id, user_id, EXISTS (
+            SELECT 1 FROM quiz_question_reveals
+            WHERE quiz_id = quizzes.id AND day_number = ?
+        )
+        FROM quizzes WHERE id = ?
+    """, (day_number, quiz_id))
+    return cursor.fetchone()
+
+@app.get("/api/questions/{day_number}")
+def get_question(day_number: int, request: Request, response: Response, quiz_id: Optional[str] = None):
+    """Return a day's media and include the question text once its host reveals it."""
+    with closing(sqlite3.connect(DB_PATH)) as conn:
+        cursor = conn.cursor()
+        question_set_id, revealed = None, True
+        if quiz_id:
+            quiz = get_quiz_question_state(cursor, quiz_id, day_number)
+            if not quiz:
+                raise HTTPException(status_code=404, detail="Quiz not found")
+            question_set_id, _, revealed = quiz
+
+        row = get_question_for_day(cursor, day_number, question_set_id)
+
     if not row:
         raise HTTPException(status_code=404, detail="Question not found")
-    
-    # Collect images that are not null and convert to full URLs
-    raw_images = [img for img in [row[2], row[3], row[4], row[5], row[6]] if img]
-    images = [get_full_image_url(img, request) for img in raw_images]
-    
+
+    response.headers["Cache-Control"] = "no-store"
     return {
         "day_number": row[0],
-        "question_text": row[1],
-        "images": images
+        "question_text": row[1] if revealed else None,
+        "images": [get_full_image_url(image, request) for image in row[3:8] if image],
+        "video_url": row[8],
     }
 
+@app.post("/api/quiz/{quiz_id}/questions/{day_number}/reveal")
+def reveal_question(quiz_id: str, day_number: int, user_data: dict = Depends(verify_token)):
+    """Reveal a question for this quiz. Repeated requests keep the round revealed."""
+    with closing(sqlite3.connect(DB_PATH)) as conn, conn:
+        cursor = conn.cursor()
+        quiz = get_quiz_question_state(cursor, quiz_id, day_number)
+        if not quiz or quiz[1] != user_data["user_id"]:
+            raise HTTPException(status_code=404, detail="Quiz not found")
+
+        row = get_question_for_day(cursor, day_number, quiz[0])
+        if not row:
+            raise HTTPException(status_code=404, detail="Question not found")
+
+        cursor.execute("""
+            INSERT OR IGNORE INTO quiz_question_reveals (quiz_id, day_number) VALUES (?, ?)
+        """, (quiz_id, day_number))
+        return {"question_text": row[1]}
+
 @app.post("/api/questions/{day_number}/answer")
-def submit_answer(day_number: int, submission: AnswerSubmission):
+def submit_answer(day_number: int, submission: AnswerSubmission, x_team_token: Optional[str] = Header(default=None)):
     """Submit and check answer for a question"""
     conn = sqlite3.connect(DB_PATH)
     cursor = conn.cursor()
+
+    quiz = get_quiz_question_state(cursor, submission.quiz_id, day_number)
+    if not quiz:
+        conn.close()
+        raise HTTPException(status_code=404, detail="Quiz not found")
+    if not conn.execute(
+        "SELECT 1 FROM players WHERE id = ? AND quiz_id = ?",
+        (submission.player_id, submission.quiz_id),
+    ).fetchone():
+        conn.close()
+        raise HTTPException(403, "Join this quiz before submitting an answer.")
+    if load_draw(conn, submission.quiz_id):
+        try:
+            started = conn.execute("SELECT started FROM quizzes WHERE id = ?", (submission.quiz_id,)).fetchone()
+            if not started or not started[0]:
+                raise HTTPException(409, "Wait for the organizer to start the quiz.")
+            require_team_device(conn, submission.quiz_id, submission.player_id, x_team_token)
+        except HTTPException:
+            conn.close()
+            raise
+    question_set_id, _, revealed = quiz
+    if not revealed:
+        conn.close()
+        raise HTTPException(status_code=403, detail="The host has not revealed this question yet")
     
     # Check if player must complete previous day first (sequential access)
     if day_number > 1:
@@ -1568,31 +1671,12 @@ def submit_answer(day_number: int, submission: AnswerSubmission):
                 detail=f"Must complete day {day_number - 1} before accessing day {day_number}"
             )
     
-    # Get the quiz's question_set_id
-    cursor.execute("SELECT question_set_id FROM quizzes WHERE id = ?", (submission.quiz_id,))
-    quiz_row = cursor.fetchone()
-    question_set_id = quiz_row[0] if quiz_row else None
-    
-    # Get the correct answer (try custom questions first, then standard)
-    if question_set_id:
-        cursor.execute("""
-            SELECT correct_answer FROM custom_questions 
-            WHERE question_set_id = ? AND day_number = ?
-        """, (question_set_id, day_number))
-        row = cursor.fetchone()
-    else:
-        row = None
-    
-    # Fall back to standard questions
-    if not row:
-        cursor.execute("SELECT correct_answer FROM questions WHERE day_number = ?", (day_number,))
-        row = cursor.fetchone()
-    
+    row = get_question_for_day(cursor, day_number, question_set_id)
     if not row:
         conn.close()
         raise HTTPException(status_code=404, detail="Question not found")
     
-    correct_answer = row[0]
+    correct_answer = row[2]
     user_answer = submission.answer
     
     # Use rule-based validation first, then AI if needed
@@ -1621,9 +1705,11 @@ def submit_answer(day_number: int, submission: AnswerSubmission):
     cursor.execute("""
         INSERT INTO player_answers (player_id, quiz_id, day_number, answer, is_correct, points_earned, ai_verified, ai_confidence, ai_reasoning)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(player_id, quiz_id, day_number) DO NOTHING
     """, (submission.player_id, submission.quiz_id, day_number, submission.answer, is_correct, points_earned, ai_verified, ai_confidence, ai_reasoning))
-    
-    conn.commit()
+    if not cursor.rowcount:
+        conn.close()
+        raise HTTPException(status_code=400, detail="Question already answered")
     
     # Update player's total score
     cursor.execute("""
@@ -1634,13 +1720,14 @@ def submit_answer(day_number: int, submission: AnswerSubmission):
     total_score = cursor.fetchone()[0] or 0
     
     # Update player's score in database
-    cursor.execute("UPDATE players SET score = ? WHERE id = ?", (total_score, submission.player_id))
+    cursor.execute("UPDATE players SET score = ? WHERE id = ? AND quiz_id = ?",
+                   (total_score, submission.player_id, submission.quiz_id))
     conn.commit()
     conn.close()
     
     return {
         "is_correct": is_correct,
-        "correct_answer": row[0] if not is_correct else None,
+        "correct_answer": correct_answer if not is_correct else None,
         "points_earned": points_earned,
         "total_score": total_score
     }

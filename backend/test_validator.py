@@ -27,13 +27,29 @@ test_cases = [
     (13, "Luxi", False, "Extra character - must reject"),
     (13, "Luz", False, "Wrong letter - must reject"),
     
-    # Lucka 5: Three stars (any order)
-    (5, "Polstjärnan, Sirius, Dödsstjärnan", True, "Correct order"),
-    (5, "Sirius, Dödsstjärnan, Polstjärnan", True, "Different order"),
-    (5, "Dödsstjärnan och Sirius och Polstjärnan", True, "Using 'och'"),
-    (5, "Death Star, Sirius, North Star", True, "English names"),
-    (5, "Dodsstjarnan, Sirius, Polstjarnan", True, "Without Swedish characters"),
-    (5, "Sirius, Polstjärnan", False, "Missing one star"),
+    # Lucka 5: Light travel time (inclusive range of 480 to 500 seconds)
+    (5, "8:00", True, "Lower boundary in minutes and seconds"),
+    (5, "8:20", True, "Upper boundary in minutes and seconds"),
+    (5, "490", True, "Plain seconds"),
+    (5, "500 sekunder", True, "Seconds with a unit"),
+    (5, "cirka 8 minuter och 10 sekunder", True, "Written Swedish duration"),
+    (5, "8,2 min", True, "Decimal minutes"),
+    (5, "8m10s", True, "Compact duration"),
+    (5, "7:59", False, "Below range"),
+    (5, "501 seconds", False, "Above range"),
+    (5, "8:60", False, "Invalid seconds field"),
+    (5, "8:10 or 12:00", False, "Multiple guesses"),
+    (5, "490 km/h", False, "Unrelated units"),
+    (5, "8 minutes and 10 seconds", True, "Saved time question", "8:20"),
+
+    # Older sets still use the three-star question for Day 5.
+    (5, "Polstjärnan, Sirius, Dödsstjärnan", True, "Correct order", "Polstjärnan, Sirius och Dödsstjärnan"),
+    (5, "Sirius, Dödsstjärnan, Polstjärnan", True, "Different order", "Polstjärnan, Sirius och Dödsstjärnan"),
+    (5, "Dödsstjärnan och Sirius och Polstjärnan", True, "Using 'och'", "Polstjärnan, Sirius och Dödsstjärnan"),
+    (5, "Death Star, Sirius, North Star", True, "English names", "Polstjärnan, Sirius och Dödsstjärnan"),
+    (5, "Dodsstjarnan, Sirius, Polstjarnan", True, "Without Swedish characters", "Polstjärnan, Sirius och Dödsstjärnan"),
+    (5, "Sirius, Polstjärnan", False, "Missing one star", "Polstjärnan, Sirius och Dödsstjärnan"),
+    (5, "490 seconds", False, "Duration does not answer the old question", "Polstjärnan, Sirius och Dödsstjärnan"),
     
     # Lucka 6: Any of the last 6 years
     (6, "Unisexdoft", True, "2024 answer"),
@@ -100,8 +116,8 @@ def run_tests():
     print("RUNNING ANSWER VALIDATION TESTS")
     print("=" * 80)
     
-    for day, answer, expected_correct, description in test_cases:
-        rule = get_validation_rule(day)
+    for day, answer, expected_correct, description, *configured_answer in test_cases:
+        rule = get_validation_rule(day, *configured_answer)
         if not rule:
             print(f"⚠️  Day {day}: No rule found!")
             failed += 1

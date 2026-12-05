@@ -5,10 +5,11 @@ import RegisterPage from './components/RegisterPage';
 import DashboardPage from './components/DashboardPage';
 import QuestionManager from './components/QuestionManager';
 import QuizHistory from './components/QuizHistory';
-import WaitingRoom from './components/WaitingRoom';
+import WaitingRoom, { PlayerWaitingRoom } from './components/WaitingRoom';
 import JoinPage from './components/JoinPage';
 import QuizPage from './components/QuizPage';
 import { API_URL, fetchAPI, fetchAuthAPI } from './config';
+import { readTeamSession } from './teamSession';
 
 function App() {
   const [page, setPage] = useState('loading'); // loading, login, register, dashboard, questions, history, waiting, join, quiz
@@ -32,32 +33,26 @@ function App() {
     if (joinMatch) {
       const quizId = joinMatch[1];
       
-      // Check if we have saved player data for this quiz
-      const savedPlayerData = localStorage.getItem('quizPlayerData');
-      if (savedPlayerData) {
-        const playerInfo = JSON.parse(savedPlayerData);
-        if (playerInfo.quiz_id === quizId) {
-          // Check quiz status to determine which page to show
-          try {
-            const quizResponse = await fetchAPI(`${API_URL}/api/quiz/${quizId}/check`);
-            if (quizResponse.ok) {
-              const quizData = await quizResponse.json();
-              setPlayerData(playerInfo);
-              setQuizData({ quiz_id: quizId });
+      try {
+        const { player, token: teamToken } = readTeamSession(quizId);
+        const savedSolo = localStorage.getItem('quizPlayerData');
+        const playerInfo = player || (savedSolo ? JSON.parse(savedSolo) : null);
+        if (playerInfo?.quiz_id === quizId) {
+          const response = await fetchAPI(API_URL + '/api/quiz/' + quizId + '/check');
+          if (response.ok) {
+            const currentQuiz = await response.json();
+            const canResume = currentQuiz.mode === 'team' ? player && teamToken : !player;
+            if (canResume) {
+              setPlayerData(player ? { ...player, teamToken } : playerInfo);
+              setQuizData({ quiz_id: quizId, mode: currentQuiz.mode });
               setIsHost(false);
-              
-              // If quiz has started, go to quiz page; otherwise, go to waiting room
-              if (quizData.started) {
-                setPage('quiz');
-              } else {
-                setPage('player-waiting');
-              }
+              setPage(currentQuiz.started ? 'quiz' : 'player-waiting');
               return;
             }
-          } catch (error) {
-            console.error('Error checking quiz status:', error);
           }
         }
+      } catch {
+        // Fall back to the join form if the saved session can't be loaded.
       }
       
       // New join
@@ -79,33 +74,18 @@ function App() {
         const data = await response.json();
         setUserData(data);
         
-        // Check if returning to a hosted quiz AND the URL matches
-        const savedQuizData = localStorage.getItem('quizData');
-        const savedIsHost = localStorage.getItem('isHost');
         const hostMatch = path.match(/^\/host\/([a-zA-Z0-9-]+)$/);
         
         if (hostMatch) {
           const urlQuizId = hostMatch[1];
           
-          // If we have saved quiz data and it matches, restore it
-          if (savedIsHost === 'true' && savedQuizData) {
-            const quizInfo = JSON.parse(savedQuizData);
-            if (quizInfo.quiz_id === urlQuizId) {
-              setQuizData(quizInfo);
-              setIsHost(true);
-              setPage('quiz');
-              return;
-            }
-          }
-          
-          // No saved data or doesn't match - fetch the quiz from server
           try {
             const quizResponse = await fetchAuthAPI(`${API_URL}/api/quiz/${urlQuizId}`);
             if (quizResponse.ok) {
               const quizData = await quizResponse.json();
               setQuizData({ quiz_id: urlQuizId, ...quizData });
               setIsHost(true);
-              setPage('quiz');
+              setPage(quizData.started ? 'quiz' : 'waiting');
               // Save to localStorage
               localStorage.setItem('quizData', JSON.stringify({ quiz_id: urlQuizId, ...quizData }));
               localStorage.setItem('isHost', 'true');
@@ -178,15 +158,9 @@ function App() {
     setPlayerData(data);
     setIsHost(false);
     // Save to localStorage
-    localStorage.setItem('quizPlayerData', JSON.stringify(data));
+    if (data.mode !== 'team') localStorage.setItem('quizPlayerData', JSON.stringify(data));
     localStorage.setItem('isHost', 'false');
-    
-    if (data.rejoined) {
-      // If rejoining, go straight to quiz
-      setPage('quiz');
-    } else {
-      setPage('player-waiting');
-    }
+    setPage(data.started ? 'quiz' : 'player-waiting');
   };
 
   const handleStartQuiz = () => {
@@ -285,76 +259,6 @@ function App() {
           isHost={isHost}
         />
       )}
-    </div>
-  );
-}
-
-// Component for players waiting for host to start
-function PlayerWaitingRoom({ playerData, onQuizStart }) {
-  const [quizStarted, setQuizStarted] = useState(false);
-
-  useEffect(() => {
-    // Poll to check if quiz has started (using public endpoint)
-    const checkQuizStatus = async () => {
-      try {
-        const response = await fetchAPI(
-          `${API_URL}/api/quiz/${playerData.quiz_id}/check`
-        );
-        const data = await response.json();
-        if (data.started && !quizStarted) {
-          setQuizStarted(true);
-          onQuizStart();
-        }
-      } catch (error) {
-        console.error('Error checking quiz status:', error);
-      }
-    };
-
-    checkQuizStatus(); // Check immediately
-    const interval = setInterval(checkQuizStatus, 2000); // Then every 2 seconds
-    
-    return () => clearInterval(interval);
-  }, [playerData.quiz_id, quizStarted, onQuizStart]);
-
-  return (
-    <div style={{
-      minHeight: '100vh',
-      display: 'flex',
-      alignItems: 'center',
-      justifyContent: 'center',
-      background: 'linear-gradient(135deg, #4facfe 0%, #00f2fe 100%)',
-      padding: '20px'
-    }}>
-      <div style={{
-        background: 'white',
-        borderRadius: '20px',
-        padding: '50px 40px',
-        maxWidth: '500px',
-        width: '100%',
-        boxShadow: '0 20px 60px rgba(0, 0, 0, 0.3)',
-        textAlign: 'center'
-      }}>
-        <h1 style={{ fontSize: '2.5em', margin: '0 0 20px 0', color: '#333' }}>
-          ✓ Joined Successfully!
-        </h1>
-        <p style={{ fontSize: '1.3em', color: '#666', marginBottom: '30px' }}>
-          Welcome, <strong>{playerData.username}</strong>!
-        </p>
-        <div style={{
-          background: '#f8f9fa',
-          padding: '30px',
-          borderRadius: '10px',
-          marginBottom: '20px'
-        }}>
-          <div style={{ fontSize: '3em', marginBottom: '15px' }}>⏳</div>
-          <p style={{ fontSize: '1.2em', color: '#555', margin: 0 }}>
-            Waiting for the host to start the quiz...
-          </p>
-        </div>
-        <p style={{ color: '#999', fontSize: '0.9em', fontStyle: 'italic' }}>
-          The game will start automatically when the host is ready!
-        </p>
-      </div>
     </div>
   );
 }

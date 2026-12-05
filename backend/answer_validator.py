@@ -14,6 +14,7 @@ class ValidationType(Enum):
     CONTAINS = "contains"     # Answer contains key terms
     LIST = "list"             # Multiple items in any order
     NUMERIC = "numeric"       # Numeric value with tolerance
+    DURATION = "duration"     # Time converted to seconds before checking tolerance
     ANY_OF = "any_of"         # Any one of multiple correct answers
     AI = "ai"                 # AI validation only
 
@@ -237,6 +238,34 @@ def validate_numeric(user_answer: str, rule: ValidationRule) -> Tuple[bool, str]
         return False, "Invalid numeric format"
 
 
+def validate_duration(user_answer: str, rule: ValidationRule) -> Tuple[bool, str]:
+    text = re.sub(r"^(?:ca\.?|cirka|about|approximately)\s+", "", user_answer.strip().casefold())
+    seconds_unit = r"(?:s|sek(?:und(?:er)?)?|sec(?:onds?)?)\.?"
+    number = r"(\d+(?:[.,]\d+)?)"
+
+    clock = re.fullmatch(r"(\d+):([0-5]\d)", text)
+    if clock:
+        seconds = float(clock[1]) * 60 + int(clock[2])
+        return validate_numeric(str(seconds), rule)
+
+    written = re.fullmatch(
+        number + r"\s*(?:m|min(?:ut(?:er|es?)?)?)\.?"
+        + r"(?:\s*(?:(?:och|and)\s+)?" + number + r"\s*" + seconds_unit + r")?",
+        text,
+    )
+    if written:
+        minutes = float(written[1].replace(",", "."))
+        seconds = float((written[2] or "0").replace(",", "."))
+        if seconds < 60:
+            return validate_numeric(str(minutes * 60 + seconds), rule)
+
+    seconds = re.fullmatch(number + r"(?:\s*" + seconds_unit + r")?", text)
+    if seconds:
+        return validate_numeric(seconds[1].replace(",", "."), rule)
+
+    return False, "Enter a duration in minutes and seconds or in total seconds"
+
+
 def validate_any_of(user_answer: str, rule: ValidationRule) -> Tuple[bool, str]:
     """Validate that answer matches any one of the acceptable answers"""
     normalized = normalize_text(user_answer, rule.case_sensitive)
@@ -274,6 +303,8 @@ def validate_answer(user_answer: str, rule: ValidationRule) -> Dict:
         is_correct, reasoning = validate_list(user_answer, rule)
     elif rule.validation_type == ValidationType.NUMERIC:
         is_correct, reasoning = validate_numeric(user_answer, rule)
+    elif rule.validation_type == ValidationType.DURATION:
+        is_correct, reasoning = validate_duration(user_answer, rule)
     elif rule.validation_type == ValidationType.ANY_OF:
         is_correct, reasoning = validate_any_of(user_answer, rule)
     elif rule.validation_type == ValidationType.AI:
@@ -298,6 +329,14 @@ def validate_answer(user_answer: str, rule: ValidationRule) -> Dict:
 # ============================================================================
 # QUESTION-SPECIFIC VALIDATION RULES
 # ============================================================================
+
+DAY_FIVE_STARS = ValidationRule(
+    ValidationType.LIST,
+    ["polstjärnan", "polstjarnan", "north star", "sirius", "dödsstjärnan", "dodsstjarnan", "death star"],
+    min_items=3,
+    max_items=3,
+    description="Navigation star, brightest star, and Star Wars station",
+)
 
 QUESTION_RULES: Dict[int, ValidationRule] = {
     # Lucka 1: Cloetta (exact match with 1 typo tolerance for longer word)
@@ -334,15 +373,14 @@ QUESTION_RULES: Dict[int, ValidationRule] = {
         description="Jewish candlestick"
     ),
     
-    # Lucka 5: Three stars (list) - needs exactly 3 stars
+    # Lucka 5: Light travel time from Sun to Earth
+    # Question updated to: "How long would it take for us to discover if the Sun had gone out?"
+    # Accept range of 8:00 to 8:20 (480-500 seconds)
     5: ValidationRule(
-        ValidationType.LIST,
-        # Group synonyms: Polstjärnan|North Star, Sirius, Dödsstjärnan|Death Star
-        ["polstjärnan", "polstjarnan", "north star", "sirius", "dödsstjärnan", 
-         "dodsstjarnan", "death star"],
-        min_items=3,
-        max_items=3,
-        description="Navigation star, brightest star, and Star Wars station"
+        ValidationType.DURATION,
+        ["490"],  # Target is 490 seconds (midpoint between 8:00 and 8:20)
+        tolerance=10,  # Allow 480-500 seconds (8:00 to 8:20)
+        description="Light travel time from Sun to Earth (8:00-8:20 minutes acceptable)"
     ),
     
     # Lucka 6: Any recent "Årets julklapp" (any_of)
@@ -355,12 +393,12 @@ QUESTION_RULES: Dict[int, ValidationRule] = {
         description="Any of the last 6 years' Christmas gift trends"
     ),
     
-    # Lucka 7: Cheopspyramiden
+    # Lucka 7: Cheopspyramiden - accept partial matches
     7: ValidationRule(
-        ValidationType.EXACT,
-        ["Cheopspyramiden", "Keopspyramiden", "Great Pyramid", "Giza pyramid", 
-         "Pyramid of Giza", "Pyramid of Cheops", "Pyramid of Khufu"],
-        description="Only remaining ancient wonder"
+        ValidationType.CONTAINS,
+        ["Cheopspyramiden", "Keopspyramiden", "Great Pyramid", "Giza",
+         "pyramiden", "pyramiderna", "Pyramid of Giza", "Pyramid of Cheops", "Pyramid of Khufu"],
+        description="Only remaining ancient wonder (accepts: pyramiderna, giza pyramiderna, etc.)"
     ),
     
     # Lucka 8: For and While loops
@@ -497,6 +535,12 @@ QUESTION_RULES: Dict[int, ValidationRule] = {
 }
 
 
-def get_validation_rule(day_number: int) -> Optional[ValidationRule]:
-    """Get the validation rule for a specific day"""
-    return QUESTION_RULES.get(day_number)
+def get_validation_rule(day_number: int, correct_answer: Optional[str] = None) -> Optional[ValidationRule]:
+    """Get the rule for the day, including the older Day 5 question in saved sets."""
+    rule = QUESTION_RULES.get(day_number)
+    if day_number == 5 and correct_answer is not None:
+        if validate_list(correct_answer, DAY_FIVE_STARS)[0]:
+            return DAY_FIVE_STARS
+        if not validate_duration(correct_answer, rule)[0]:
+            return None
+    return rule

@@ -38,26 +38,18 @@ C:\Users\danie\AppData\Local\Microsoft\WindowsApps\ngrok.exe start --all --confi
 
 ### Frontend Setup
 
-1. **Update API URL**
-   Edit `frontend/src/config.js` and update the `API_URL`:
-   ```javascript
-   export const API_URL = 'http://localhost:8000';  // For local development
-   // OR
-   export const API_URL = 'https://your-ngrok-url.ngrok-free.app';  // For ngrok
-   ```
-
-2. **Install Dependencies** (if not already done)
+1. **Install Dependencies** (if not already done)
    ```bash
    cd frontend
    npm install
    ```
 
-3. **Start the Frontend**
+2. **Start the Frontend**
    ```bash
    npm start
    ```
    
-   The frontend will run on `http://localhost:3000`
+   The frontend runs at `http://localhost:3000`. Its development server proxies API requests to `http://127.0.0.1:8000`. To use another backend during development, set `REACT_APP_API_URL` before running `npm start`.
 
 ## 🧪 Testing the Full Flow
 
@@ -198,7 +190,7 @@ pip install bcrypt PyJWT pydantic-email-validator
 
 **Login Fails:**
 - Check backend is running on correct port
-- Check API_URL in `config.js` matches backend
+- Check that `REACT_APP_API_URL`, if set, points to the development backend
 - Check browser console for errors
 
 **Components Not Found:**

@@ -1,144 +1,233 @@
-import React, { useState, useEffect } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
+import QRCode from 'qrcode';
 import './WaitingRoom.css';
-import { API_URL, fetchAPI } from '../config';
+import { API_URL, fetchAPI, fetchAuthAPI } from '../config';
+import TeamDrawStage, { TeamList } from './TeamDrawStage';
+
+export function ChristmasLobby({ children, compact = false }) {
+  return (
+    <main className={compact ? 'christmas-lobby christmas-lobby-compact' : 'christmas-lobby'}>
+      <div className="christmas-lobby-shell">{children}</div>
+    </main>
+  );
+}
+
+function JoinCard({ url, teamMode }) {
+  const canvas = useRef(null);
+  const linkInput = useRef(null);
+  const [qrError, setQrError] = useState(false);
+  const [copied, setCopied] = useState(false);
+
+  useEffect(() => {
+    let current = true;
+    QRCode.toCanvas(canvas.current, url, { width: 240, margin: 4, errorCorrectionLevel: 'M' })
+      .catch(() => { if (current) setQrError(true); });
+    return () => { current = false; };
+  }, [url]);
+
+  async function copyLink() {
+    try {
+      await navigator.clipboard.writeText(url);
+      setCopied(true);
+    } catch {
+      linkInput.current.select();
+      setCopied(document.execCommand?.('copy') === true);
+    }
+  }
+
+  return (
+    <section className="lobby-panel lobby-join" aria-labelledby="share-join">
+      <h2 id="share-join">{teamMode ? 'Scan to name your team' : 'Scan to join'}</h2>
+      <canvas ref={canvas} role="img" aria-label="Quiz signup QR code" hidden={qrError} />
+      {teamMode && <p>One phone per team. Select your team after scanning.</p>}
+      <div className="lobby-link">
+        <input ref={linkInput} aria-label="Quiz join link" value={url} readOnly onFocus={event => event.target.select()} />
+        <button type="button" className="lobby-button" onClick={copyLink}>{copied ? 'Copied' : 'Copy link'}</button>
+      </div>
+    </section>
+  );
+}
+
+function TeamSetup({ draw, request, pending }) {
+  const savedRoster = draw.roster.join('\n');
+  const [roster, setRoster] = useState(savedRoster);
+  const [teamSize, setTeamSize] = useState(String(draw.team_size));
+  const names = roster.split(/\r?\n/).map(name => name.trim()).filter(Boolean);
+  const valid = names.length >= 2 && Number.isInteger(Number(teamSize)) && Number(teamSize) >= 2;
+
+  function beginDraw(event) {
+    event.preventDefault();
+    request('/begin', 'POST', { roster: names, team_size: Number(teamSize) });
+  }
+
+  return (
+    <form className="lobby-panel lobby-setup" onSubmit={beginDraw}>
+      <h2>Team draw</h2>
+      <label htmlFor="lobby-roster">Who’s playing? <small>One name per line</small></label>
+      <textarea id="lobby-roster" rows="7" value={roster} onChange={event => setRoster(event.target.value)} />
+      <label htmlFor="lobby-team-size">Target team size</label>
+      <input id="lobby-team-size" type="number" min="2" step="1" value={teamSize} onChange={event => setTeamSize(event.target.value)} />
+      <div className="lobby-actions">
+        <button className="lobby-button lobby-primary" type="submit" disabled={pending || !valid}>Begin draw</button>
+      </div>
+    </form>
+  );
+}
 
 function WaitingRoom({ quizData, onStartQuiz }) {
   const [players, setPlayers] = useState([]);
-  const [copied, setCopied] = useState(false);
-  const [loading, setLoading] = useState(false);
+  const [draw, setDraw] = useState(null);
+  const [error, setError] = useState('');
+  const [loadError, setLoadError] = useState('');
+  const [pending, setPending] = useState(false);
+  const inFlight = useRef(false);
+  const revision = useRef(0);
+  const base = API_URL + '/api/quiz/' + quizData.quiz_id;
+  const drawPath = base + '/team-draw';
+  const joinUrl = new URL('/join/' + quizData.quiz_id, window.location.origin).href;
 
   useEffect(() => {
-    const fetchPlayers = async () => {
+    const controller = new AbortController();
+    let fetching = false;
+    async function refresh() {
+      if (fetching || inFlight.current) return;
+      const version = revision.current;
+      fetching = true;
       try {
-        const response = await fetchAPI(
-          `${API_URL}/api/quiz/${quizData.quiz_id}/players`
-        );
-        const data = await response.json();
-        setPlayers(data.players);
-      } catch (error) {
-        console.error('Error fetching players:', error);
-      }
-    };
-
-    // Poll for new players every 2 seconds
-    const interval = setInterval(fetchPlayers, 2000);
-    fetchPlayers(); // Initial fetch
-    
-    return () => clearInterval(interval);
-  }, [quizData.quiz_id]);
-
-  const copyToClipboard = () => {
-    // Try modern clipboard API first, fallback to older method
-    if (navigator.clipboard && navigator.clipboard.writeText) {
-      navigator.clipboard.writeText(quizData.join_link)
-        .then(() => {
-          setCopied(true);
-          setTimeout(() => setCopied(false), 2000);
-        })
-        .catch(() => {
-          // Fallback for HTTP (non-HTTPS) contexts
-          fallbackCopy();
-        });
-    } else {
-      fallbackCopy();
-    }
-  };
-
-  const fallbackCopy = () => {
-    const textArea = document.createElement('textarea');
-    textArea.value = quizData.join_link;
-    textArea.style.position = 'fixed';
-    textArea.style.left = '-999999px';
-    document.body.appendChild(textArea);
-    textArea.select();
-    try {
-      document.execCommand('copy');
-      setCopied(true);
-      setTimeout(() => setCopied(false), 2000);
-    } catch (err) {
-      alert('Copy failed. Please copy manually: ' + quizData.join_link);
-    }
-    document.body.removeChild(textArea);
-  };
-
-  const handleStartQuiz = async () => {
-    if (players.length === 0) {
-      alert('You need at least one player to start the quiz!');
-      return;
-    }
-
-    setLoading(true);
-    try {
-      const response = await fetchAPI(
-        `${API_URL}/api/quiz/${quizData.quiz_id}/start?host_id=${quizData.host_id}`,
-        {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-          },
+        const responses = await Promise.all([
+          fetchAuthAPI(drawPath, { signal: controller.signal }),
+          fetchAPI(base + '/players', { signal: controller.signal }),
+        ]);
+        if (responses.some(response => !response.ok)) throw new Error('Could not load the waiting room.');
+        const [drawData, playerData] = await Promise.all(responses.map(response => response.json()));
+        if (controller.signal.aborted || version !== revision.current) return;
+        setDraw(drawData);
+        setPlayers(playerData.players);
+        setLoadError('');
+      } catch (failure) {
+        if (!controller.signal.aborted && version === revision.current) {
+          setLoadError(failure.message);
         }
-      );
-      
-      if (!response.ok) {
-        throw new Error('Failed to start quiz');
+      } finally {
+        fetching = false;
       }
-      
-      onStartQuiz();
-    } catch (error) {
-      console.error('Error starting quiz:', error);
-      alert('Failed to start quiz. Please try again.');
-    } finally {
-      setLoading(false);
     }
-  };
+
+    refresh();
+    const timer = setInterval(refresh, 2000);
+    return () => {
+      controller.abort();
+      clearInterval(timer);
+    };
+  }, [base, drawPath]);
+
+  async function submit(path, method, data, onSuccess) {
+    if (inFlight.current) return;
+    inFlight.current = true;
+    revision.current += 1;
+    setPending(true);
+    setError('');
+    try {
+      const response = await fetchAuthAPI(path, { method, body: data ? JSON.stringify(data) : undefined });
+      const result = await response.json();
+      if (!response.ok) throw new Error(typeof result.detail === 'string' ? result.detail : 'That action could not be completed.');
+      onSuccess(result);
+      return result;
+    } catch (failure) {
+      setError(failure.message);
+    } finally {
+      inFlight.current = false;
+      setPending(false);
+    }
+  }
+
+  const request = (suffix, method, data) => submit(drawPath + suffix, method, data, setDraw);
+  const teamMode = draw?.mode === 'team';
+  const canChooseMode = draw && (teamMode ? draw.stage === 'draft' : players.length === 0);
+  const canStart = teamMode
+    ? draw.stage === 'join' && draw.teams.length > 0 && draw.teams.every(team => team.name)
+    : players.length > 0;
 
   return (
-    <div className="waiting-room">
-      <div className="waiting-container">
-        <h1>🎮 Waiting Room</h1>
-        <p className="quiz-id">Quiz ID: <strong>{quizData.quiz_id}</strong></p>
-
-        <div className="link-section">
-          <p>Share this link with players:</p>
-          <div className="link-container">
-            <input 
-              type="text" 
-              value={quizData.join_link} 
-              readOnly 
-              className="link-input"
-            />
-            <button onClick={copyToClipboard} className="copy-btn">
-              {copied ? '✓ Copied!' : '📋 Copy'}
-            </button>
-          </div>
+    <ChristmasLobby>
+      <header className="lobby-heading">
+        <span aria-hidden="true">✦</span>
+        <h1>Christmas Quiz</h1>
+        <span aria-hidden="true">✦</span>
+      </header>
+      {canChooseMode && (
+        <div className="lobby-modes" role="group" aria-label="Quiz signup mode">
+          <button type="button" className="lobby-button" aria-pressed={!teamMode} disabled={pending}
+            onClick={() => teamMode && request('', 'DELETE')}>Solo</button>
+          <button type="button" className="lobby-button" aria-pressed={teamMode} disabled={pending}
+            onClick={() => !teamMode && request('', 'PUT', { roster: [], team_size: 2 })}>Team draw</button>
         </div>
-
-        <div className="players-section">
-          <h2>Players Joined ({players.length})</h2>
-          {players.length === 0 ? (
-            <p className="no-players">Waiting for players to join...</p>
-          ) : (
-            <div className="players-list">
-              {players.map((player, index) => (
-                <div key={player.id} className="player-card">
-                  <span className="player-number">{index + 1}</span>
-                  <span className="player-name">{player.username}</span>
-                  <span className="player-status">✓ Ready</span>
-                </div>
-              ))}
-            </div>
-          )}
+      )}
+      {(error || loadError) && <p className="lobby-error" role="alert">{error || loadError}</p>}
+      {!draw && !loadError && <p className="lobby-loading" role="status">Loading the waiting room…</p>}
+      {draw && !teamMode && (
+        <div className="lobby-columns">
+          <JoinCard url={joinUrl} />
+          <section className="lobby-panel">
+            <h2>Players ready <span>{players.length}</span></h2>
+            {players.length ? (
+              <ul className="lobby-player-list">{players.map(player => <li key={player.player_id}>{player.username}</li>)}</ul>
+            ) : <p>Waiting for players to join.</p>}
+          </section>
         </div>
+      )}
+      {teamMode && draw.stage === 'draft' && <TeamSetup draw={draw} request={request} pending={pending} />}
+      {teamMode && draw.stage === 'draw' && (
+        <TeamDrawStage key={draw.turn.id} turn={draw.turn} teamSizes={draw.sizes} teams={draw.teams}
+          request={request} pending={pending} />
+      )}
+      {teamMode && draw.stage === 'join' && (
+        <div className="lobby-columns">
+          <JoinCard url={joinUrl} teamMode />
+          <TeamList teams={draw.teams} joinUrl={joinUrl} />
+        </div>
+      )}
+      {draw && (!teamMode || draw.stage === 'join') && (
+        <div className="lobby-start">
+          <button className="lobby-button lobby-primary" type="button" disabled={pending || !canStart}
+            onClick={() => submit(base + '/start', 'POST', undefined, onStartQuiz)}>Start quiz</button>
+        </div>
+      )}
+    </ChristmasLobby>
+  );
+}
 
-        <button 
-          className="start-btn" 
-          onClick={handleStartQuiz}
-          disabled={loading || players.length === 0}
-        >
-          {loading ? 'Starting...' : `Start Quiz (${players.length} ${players.length === 1 ? 'player' : 'players'})`}
-        </button>
-      </div>
-    </div>
+export function PlayerWaitingRoom({ playerData, onQuizStart }) {
+  const quizId = playerData.quiz_id;
+  useEffect(() => {
+    const controller = new AbortController();
+    async function check() {
+      try {
+        const response = await fetchAPI(API_URL + '/api/quiz/' + quizId + '/check', { signal: controller.signal });
+        if (response.ok && (await response.json()).started && !controller.signal.aborted) {
+          controller.abort();
+          onQuizStart();
+        }
+      } catch {
+        // A temporary connection failure will be retried on the next poll.
+      }
+    }
+    const timer = setInterval(check, 2000);
+    check();
+    return () => {
+      controller.abort();
+      clearInterval(timer);
+    };
+  }, [quizId, onQuizStart]);
+
+  return (
+    <ChristmasLobby compact>
+      <section className="lobby-panel lobby-welcome">
+        <span className="lobby-welcome-star" aria-hidden="true">✦</span>
+        <h1>{playerData.username}</h1>
+        <p role="status">You’re in. Waiting for the organizer to start.</p>
+      </section>
+    </ChristmasLobby>
   );
 }
 

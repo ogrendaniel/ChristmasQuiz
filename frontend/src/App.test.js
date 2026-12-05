@@ -1,8 +1,11 @@
 import { render, screen } from '@testing-library/react';
 import App from './App';
 
-test('renders learn react link', () => {
+test('shows the host login form to signed-out visitors', async () => {
   render(<App />);
-  const linkElement = screen.getByText(/learn react/i);
-  expect(linkElement).toBeInTheDocument();
+
+  expect(await screen.findByRole('heading', { name: /login to your account/i })).toBeVisible();
+  expect(screen.getByLabelText(/email/i)).toBeVisible();
+  expect(screen.getByLabelText(/password/i)).toBeVisible();
+  expect(screen.getByRole('button', { name: /^login$/i })).toBeEnabled();
 });
