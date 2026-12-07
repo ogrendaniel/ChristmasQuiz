@@ -1240,6 +1240,7 @@ def get_quiz_history(user_data: dict = Depends(verify_token)):
     """Get all quizzes hosted by the current user"""
     conn = sqlite3.connect(DB_PATH)
     cursor = conn.cursor()
+    cursor.execute("BEGIN")
     
     # Get the total number of questions available
     cursor.execute("SELECT COUNT(*) FROM questions")
@@ -1260,6 +1261,15 @@ def get_quiz_history(user_data: dict = Depends(verify_token)):
     """, (user_data["user_id"],))
     
     rows = cursor.fetchall()
+
+    player_names = {}
+    for quiz_id, username in cursor.execute("""
+        SELECT p.quiz_id, p.username
+        FROM players p JOIN quizzes q ON q.id = p.quiz_id
+        WHERE q.user_id = ?
+        ORDER BY p.username COLLATE NOCASE, p.username
+    """, (user_data["user_id"],)):
+        player_names.setdefault(quiz_id, []).append(username)
     
     quizzes = []
     for row in rows:
@@ -1291,6 +1301,7 @@ def get_quiz_history(user_data: dict = Depends(verify_token)):
             "started": bool(row[2]),
             "completed": bool(row[3]),
             "player_count": player_count,
+            "player_names": player_names.get(quiz_id, []),
             "top_score": row[5] or 0,
             "question_set_name": row[6] or "Standard Questions",
             "all_completed": all_completed
@@ -1302,37 +1313,17 @@ def get_quiz_history(user_data: dict = Depends(verify_token)):
 @app.delete("/api/quiz/{quiz_id}")
 def delete_quiz(quiz_id: str, user_data: dict = Depends(verify_token)):
     """Delete a quiz and all associated data"""
-    conn = sqlite3.connect(DB_PATH)
-    cursor = conn.cursor()
-    
-    # Verify the quiz belongs to the user
-    cursor.execute("""
-        SELECT id FROM quizzes WHERE id = ? AND user_id = ?
-    """, (quiz_id, user_data["user_id"]))
-    
-    if not cursor.fetchone():
-        conn.close()
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Quiz not found"
-        )
-    
-    # Delete all player answers for this quiz
-    cursor.execute("DELETE FROM player_answers WHERE quiz_id = ?", (quiz_id,))
-    
-    # Delete all players for this quiz
-    cursor.execute("DELETE FROM quiz_teams WHERE quiz_id = ?", (quiz_id,))
-    cursor.execute("DELETE FROM quiz_team_draws WHERE quiz_id = ?", (quiz_id,))
-    cursor.execute("DELETE FROM players WHERE quiz_id = ?", (quiz_id,))
-    
-    # Delete the quiz itself
-    cursor.execute("DELETE FROM quiz_question_reveals WHERE quiz_id = ?", (quiz_id,))
-    cursor.execute("DELETE FROM quiz_presentation WHERE quiz_id = ?", (quiz_id,))
-    cursor.execute("DELETE FROM quizzes WHERE id = ?", (quiz_id,))
-    
-    conn.commit()
-    conn.close()
-    
+    with closing(sqlite3.connect(DB_PATH)) as conn, conn:
+        conn.execute("BEGIN IMMEDIATE")
+        require_quiz_owner(conn, quiz_id, user_data)
+        conn.execute("DELETE FROM player_answers WHERE quiz_id = ?", (quiz_id,))
+        conn.execute("DELETE FROM quiz_teams WHERE quiz_id = ?", (quiz_id,))
+        conn.execute("DELETE FROM quiz_team_draws WHERE quiz_id = ?", (quiz_id,))
+        conn.execute("DELETE FROM players WHERE quiz_id = ?", (quiz_id,))
+        conn.execute("DELETE FROM quiz_question_reveals WHERE quiz_id = ?", (quiz_id,))
+        conn.execute("DELETE FROM quiz_presentation WHERE quiz_id = ?", (quiz_id,))
+        conn.execute("DELETE FROM quizzes WHERE id = ?", (quiz_id,))
+
     return {"message": "Quiz deleted successfully"}
 
 @app.get("/api/quiz/{quiz_id}/results")
@@ -1691,6 +1682,18 @@ def get_round_progress(quiz_id: str, day_number: int, response: Response, user_d
             for player_id, name, answer_id, *_ in round_answers(conn, quiz_id, day_number)
         ]}
 
+@app.get("/api/questions/standard")
+def get_standard_questions(user_data: dict = Depends(verify_token)):
+    """List the standard questions for the organizer's quiz setup preview."""
+    with closing(sqlite3.connect(DB_PATH)) as conn:
+        rows = conn.execute(
+            "SELECT day_number, question_text FROM questions ORDER BY day_number"
+        ).fetchall()
+    return {"questions": [
+        {"day_number": day, "question_text": question} for day, question in rows
+    ]}
+
+
 @app.get("/api/questions/{day_number}")
 def get_question(day_number: int, request: Request, response: Response, quiz_id: Optional[str] = None):
     """Return a day's media and include the question text once its host reveals it."""
@@ -1799,6 +1802,12 @@ def submit_answer(day_number: int, submission: AnswerSubmission, x_team_token: O
     ai_confidence = check_result["confidence"] if ai_verified else None
     ai_reasoning = check_result["reasoning"] if ai_verified else None
     
+    # The host can delete the session while answer validation is running.
+    cursor.execute("BEGIN IMMEDIATE")
+    if not cursor.execute("SELECT 1 FROM quizzes WHERE id = ?", (submission.quiz_id,)).fetchone():
+        conn.close()
+        raise HTTPException(404, "Quiz not found")
+
     # Check if player already answered this question
     cursor.execute("""
         SELECT id FROM player_answers 

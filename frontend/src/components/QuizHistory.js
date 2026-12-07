@@ -1,21 +1,26 @@
 import React, { useState, useEffect } from 'react';
 import './QuizHistory.css';
 import { API_URL, fetchAuthAPI } from '../config';
+import QuizDialog from './QuizDialog';
+import QuizDeleteDialog from './QuizDeleteDialog';
+import QuizPlayerCount from './QuizPlayerCount';
 
 function QuizHistory({ onBack }) {
   const [quizzes, setQuizzes] = useState([]);
   const [selectedQuiz, setSelectedQuiz] = useState(null);
   const [quizResults, setQuizResults] = useState(null);
-  const [expandedPlayer, setExpandedPlayer] = useState(null);
   const [playerAnswers, setPlayerAnswers] = useState({});
-  const [editingScore, setEditingScore] = useState(null);
   const [editingAnswer, setEditingAnswer] = useState(null);
-  const [tempScore, setTempScore] = useState('');
   const [tempPoints, setTempPoints] = useState('');
   const [loading, setLoading] = useState(true);
+  const [loadingResults, setLoadingResults] = useState(false);
   const [error, setError] = useState('');
-  const [selectedPlayerModal, setSelectedPlayerModal] = useState(null);
+  const [selectedPlayerId, setSelectedPlayerId] = useState(null);
   const [loadingPlayerAnswers, setLoadingPlayerAnswers] = useState(false);
+  const [savingAnswer, setSavingAnswer] = useState(false);
+  const [quizToDelete, setQuizToDelete] = useState(null);
+  const selectedPlayer = quizResults?.players.find(player => player.player_id === selectedPlayerId);
+  const selectedQuizName = quizzes.find(quiz => quiz.quiz_id === selectedQuiz)?.question_set_name;
 
   useEffect(() => {
     fetchQuizHistory();
@@ -40,6 +45,9 @@ function QuizHistory({ onBack }) {
   };
 
   const fetchQuizResults = async (quizId) => {
+    if (loadingResults) return;
+    setLoadingResults(true);
+    setError('');
     try {
       const response = await fetchAuthAPI(`${API_URL}/api/quiz/${quizId}/results`);
       if (response.ok) {
@@ -52,6 +60,8 @@ function QuizHistory({ onBack }) {
     } catch (err) {
       console.error('Error fetching quiz results:', err);
       setError('Failed to load quiz results');
+    } finally {
+      setLoadingResults(false);
     }
   };
 
@@ -69,14 +79,12 @@ function QuizHistory({ onBack }) {
   const closeResults = () => {
     setSelectedQuiz(null);
     setQuizResults(null);
-    setExpandedPlayer(null);
     setPlayerAnswers({});
-    setEditingScore(null);
     setEditingAnswer(null);
   };
 
   const openPlayerModal = async (player) => {
-    setSelectedPlayerModal(player);
+    setSelectedPlayerId(player.player_id);
     setLoadingPlayerAnswers(true);
 
     // Fetch answers if not already loaded
@@ -100,52 +108,10 @@ function QuizHistory({ onBack }) {
   };
 
   const closePlayerModal = () => {
-    setSelectedPlayerModal(null);
+    setSelectedPlayerId(null);
     setEditingAnswer(null);
     setTempPoints('');
-  };
-
-  const startEditingScore = (playerId, currentScore) => {
-    setEditingScore(playerId);
-    setTempScore(currentScore.toString());
-  };
-
-  const cancelEditingScore = () => {
-    setEditingScore(null);
-    setTempScore('');
-  };
-
-  const savePlayerScore = async (playerId) => {
-    const newScore = parseInt(tempScore);
-    if (isNaN(newScore) || newScore < 0) {
-      setError('Please enter a valid score');
-      return;
-    }
-
-    try {
-      const response = await fetchAuthAPI(`${API_URL}/api/quiz/${selectedQuiz}/player/${playerId}/score`, {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ score: newScore })
-      });
-
-      if (response.ok) {
-        // Update the local state
-        setQuizResults(prev => ({
-          ...prev,
-          players: prev.players.map(p =>
-            p.player_id === playerId ? { ...p, score: newScore } : p
-          ).sort((a, b) => b.score - a.score)
-        }));
-        setEditingScore(null);
-        setTempScore('');
-      } else {
-        setError('Failed to update score');
-      }
-    } catch (err) {
-      console.error('Error updating score:', err);
-      setError('Failed to update score');
-    }
+    setError('');
   };
 
   const startEditingAnswer = (playerId, dayNumber, currentPoints) => {
@@ -158,38 +124,16 @@ function QuizHistory({ onBack }) {
     setTempPoints('');
   };
 
-  const deleteQuiz = async (quizId) => {
-    if (!window.confirm('Are you sure you want to delete this quiz? This action cannot be undone.')) {
-      return;
-    }
-
-    try {
-      const response = await fetchAuthAPI(`${API_URL}/api/quiz/${quizId}`, {
-        method: 'DELETE'
-      });
-
-      if (response.ok) {
-        // Remove from local state
-        setQuizzes(prev => prev.filter(q => q.quiz_id !== quizId));
-        if (selectedQuiz === quizId) {
-          closeResults();
-        }
-      } else {
-        setError('Failed to delete quiz');
-      }
-    } catch (err) {
-      console.error('Error deleting quiz:', err);
-      setError('Failed to delete quiz');
-    }
-  };
-
   const saveAnswerPoints = async (playerId, dayNumber, currentlyCorrect) => {
+    if (savingAnswer) return;
     const newPoints = parseInt(tempPoints);
     if (isNaN(newPoints) || newPoints < 0) {
       setError('Please enter valid points');
       return;
     }
 
+    setSavingAnswer(true);
+    setError('');
     try {
       const response = await fetchAuthAPI(
         `${API_URL}/api/quiz/${selectedQuiz}/player/${playerId}/answer/${dayNumber}`,
@@ -216,18 +160,18 @@ function QuizHistory({ onBack }) {
           )
         }));
 
-        // Update player score in results
-        setQuizResults(prev => ({
-          ...prev,
-          players: prev.players.map(p => {
-            if (p.player_id === playerId) {
-              const newScore = p.score + data.points_difference;
-              const correctAnswers = p.correct_answers + (data.is_correct && !currentlyCorrect ? 1 : !data.is_correct && currentlyCorrect ? -1 : 0);
-              return { ...p, score: newScore, correct_answers: correctAnswers };
-            }
-            return p;
-          }).sort((a, b) => b.score - a.score)
-        }));
+        const players = quizResults.players.map(player => {
+          if (player.player_id !== playerId) return player;
+          return {
+            ...player,
+            score: player.score + data.points_difference,
+            correct_answers: player.correct_answers + Number(data.is_correct) - Number(currentlyCorrect)
+          };
+        }).sort((a, b) => b.score - a.score);
+        setQuizResults(prev => ({ ...prev, players }));
+        setQuizzes(prev => prev.map(quiz => quiz.quiz_id === selectedQuiz
+          ? { ...quiz, top_score: players[0].score }
+          : quiz));
 
         setEditingAnswer(null);
         setTempPoints('');
@@ -237,299 +181,184 @@ function QuizHistory({ onBack }) {
     } catch (err) {
       console.error('Error updating answer:', err);
       setError('Failed to update answer');
+    } finally {
+      setSavingAnswer(false);
     }
   };
 
   return (
-    <div className="quiz-history-page">
-      <div className="snow-overlay"></div>
-
+    <main className="quiz-history-page">
       <div className="history-container">
-        {/* Header */}
-        <div className="history-header">
-          <button className="back-button" onClick={onBack}>
-            ← Back to Dashboard
-          </button>
-          <h1>📊 Quiz History</h1>
-        </div>
+        <header className="history-header">
+          <button type="button" className="history-back" onClick={onBack}>← Dashboard</button>
+          <h1>Quiz History</h1>
+        </header>
 
-        {error && (
-          <div className="history-error">
+        {error && !selectedPlayer && (
+          <div className="history-error" role="alert">
             {error}
-            <button onClick={() => setError('')}>×</button>
+            <button type="button" onClick={() => setError('')} aria-label="Dismiss error">×</button>
           </div>
         )}
 
-        {/* Quiz List */}
-        <div className="history-content">
-          {loading ? (
-            <div className="loading-state">
-              <p>Loading quiz history...</p>
-            </div>
-          ) : quizzes.length === 0 ? (
-            <div className="empty-state">
-              <h2>🎄 No Quizzes Yet</h2>
-              <p>You haven't hosted any quizzes yet.</p>
-              <p>Go to the dashboard to create your first quiz!</p>
-            </div>
-          ) : (
-            <div className="quizzes-list">
-              {quizzes.map(quiz => (
-                <div key={quiz.quiz_id} className="quiz-history-item">
-                  <div className="quiz-main-info">
-                    <div className="quiz-header-row">
-                      <div className="quiz-id-section">
-                        <span className="quiz-label">Quiz ID:</span>
-                        <span className="quiz-id">{quiz.quiz_id}</span>
-                      </div>
-                      <div className="quiz-status-badges">
-                        <span className={`badge ${quiz.started ? 'started' : 'not-started'}`}>
-                          {quiz.started ? '✓ Started' : '⏳ Not Started'}
-                        </span>
-                        {quiz.all_completed && (
-                          <span className="badge all-completed">🎉 All Players Done</span>
-                        )}
-                        <button 
-                          className="delete-quiz-btn"
-                          onClick={() => deleteQuiz(quiz.quiz_id)}
-                          title="Delete this quiz"
-                        >
-                          🗑️
-                        </button>
-                      </div>
+        {loading ? (
+          <p className="history-empty" role="status">Loading quiz history…</p>
+        ) : quizzes.length === 0 ? (
+          <p className="history-empty">Your hosted quizzes will appear here.</p>
+        ) : (
+          <ul className="history-list" aria-label="Hosted quizzes">
+            {quizzes.map(quiz => {
+              const finished = quiz.completed || quiz.all_completed;
+              return (
+                <li key={quiz.quiz_id} className="history-item">
+                  <div className="history-item-info">
+                    <div className="history-item-title">
+                      <h2>{quiz.question_set_name || 'Standard questions'}</h2>
+                      <span className="history-status" data-started={quiz.started}>
+                        {finished ? 'Finished' : quiz.started ? 'Started' : 'Waiting'}
+                      </span>
                     </div>
-
-                    <div className="quiz-date">
-                      📅 {formatDate(quiz.created_at)}
+                    <time className="history-date" dateTime={quiz.created_at}>{formatDate(quiz.created_at)}</time>
+                    <span className="history-code">Code {quiz.quiz_id}</span>
+                  </div>
+                  <dl className="history-stats">
+                    <div>
+                      <dt>Players</dt>
+                      <dd><QuizPlayerCount count={quiz.player_count} names={quiz.player_names} countOnly /></dd>
                     </div>
-
-                    <div className="quiz-stats-row">
-                      <div className="stat-box">
-                        <div className="stat-icon">👥</div>
-                        <div className="stat-info">
-                          <div className="stat-value">{quiz.player_count}</div>
-                          <div className="stat-label">Players</div>
-                        </div>
-                      </div>
-
-                      <div className="stat-box">
-                        <div className="stat-icon">🏆</div>
-                        <div className="stat-info">
-                          <div className="stat-value">{quiz.top_score}</div>
-                          <div className="stat-label">Top Score</div>
-                        </div>
-                      </div>
-
-                      <div className="stat-box">
-                        <div className="stat-icon">📝</div>
-                        <div className="stat-info">
-                          <div className="stat-value">{quiz.question_set_name}</div>
-                          <div className="stat-label">Questions</div>
-                        </div>
-                      </div>
-                    </div>
-
+                    <div><dt>Top score</dt><dd>{quiz.top_score} pts</dd></div>
+                  </dl>
+                  <div className="history-actions">
                     {quiz.player_count > 0 && (
-                      <button
-                        className="view-results-button"
-                        onClick={() => fetchQuizResults(quiz.quiz_id)}
-                      >
-                        View Detailed Results →
-                      </button>
+                      <button type="button" className="quiz-action quiz-action-primary"
+                        disabled={loadingResults} onClick={() => fetchQuizResults(quiz.quiz_id)}>View results</button>
                     )}
+                    <a className="quiz-action" href={`/host/${quiz.quiz_id}`}>
+                      {quiz.started ? 'Display' : 'Waiting room'}
+                    </a>
+                    <button type="button" className="history-delete" onClick={() => setQuizToDelete(quiz)}>Delete</button>
                   </div>
-                </div>
-              ))}
-            </div>
-          )}
-        </div>
-
-        {/* Results Modal */}
-        {selectedQuiz && quizResults && (
-          <div className="results-modal-overlay" onClick={closeResults}>
-            <div className="results-modal" onClick={(e) => e.stopPropagation()}>
-              <div className="modal-header">
-                <h2>Quiz Results - {selectedQuiz}</h2>
-                <button className="close-modal" onClick={closeResults}>×</button>
-              </div>
-
-              <div className="modal-content">
-                <div className="results-summary">
-                  <div className="summary-stat">
-                    <span className="summary-label">Total Players:</span>
-                    <span className="summary-value">{quizResults.players.length}</span>
-                  </div>
-                  <div className="summary-stat">
-                    <span className="summary-label">Average Score:</span>
-                    <span className="summary-value">
-                      {quizResults.players.length > 0
-                        ? Math.round(
-                            quizResults.players.reduce((sum, p) => sum + p.score, 0) /
-                            quizResults.players.length
-                          )
-                        : 0}
-                    </span>
-                  </div>
-                </div>
-
-                <div className="players-results">
-                  <h3>Player Rankings</h3>
-                  <div className="players-table">
-                    {quizResults.players.map((player, index) => (
-                      <div key={player.player_id} className="player-card">
-                        <div 
-                          className={`player-row ${index === 0 ? 'first-place' : ''}`}
-                          onClick={() => openPlayerModal(player)}
-                        >
-                          <div className="player-rank">
-                            {index === 0 ? '🥇' : index === 1 ? '🥈' : index === 2 ? '🥉' : `#${index + 1}`}
-                          </div>
-                          <div className="player-name">{player.username}</div>
-                          <div className="player-stats">
-                            <span className="player-score">
-                              {player.score} pts
-                            </span>
-                            <span className="player-answers">
-                              {player.correct_answers}/{player.questions_answered} correct
-                            </span>
-                            <span className="player-accuracy">
-                              {player.questions_answered > 0
-                                ? Math.round((player.correct_answers / player.questions_answered) * 100)
-                                : 0}% accuracy
-                            </span>
-                          </div>
-                          <div className="expand-icon">
-                            👁️ View Details
-                          </div>
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              </div>
-            </div>
-          </div>
+                </li>
+              );
+            })}
+          </ul>
         )}
 
-        {/* Player Details Modal */}
-        {selectedPlayerModal && (
-          <div className="player-modal-overlay" onClick={closePlayerModal}>
-            <div className="player-modal" onClick={(e) => e.stopPropagation()}>
-              <div className="player-modal-header">
-                <div className="player-modal-title">
-                  <h2>📝 {selectedPlayerModal.username}'s Answers</h2>
-                  <div className="player-modal-stats">
-                    <span className="modal-stat">
-                      <strong>Score:</strong> {selectedPlayerModal.score} pts
-                    </span>
-                    <span className="modal-stat">
-                      <strong>Correct:</strong> {selectedPlayerModal.correct_answers}/{selectedPlayerModal.questions_answered}
-                    </span>
-                    <span className="modal-stat">
-                      <strong>Accuracy:</strong> {selectedPlayerModal.questions_answered > 0
-                        ? Math.round((selectedPlayerModal.correct_answers / selectedPlayerModal.questions_answered) * 100)
-                        : 0}%
-                    </span>
-                  </div>
-                </div>
-                <button className="modal-close-btn" onClick={closePlayerModal}>✕</button>
+        {selectedQuiz && quizResults && (
+          <QuizDialog className="history-results" titleId="history-results-title" onDismiss={closeResults}>
+            <header className="quiz-dialog-header history-dialog-header">
+              <div>
+                <h2 id="history-results-title">Quiz results</h2>
+                <p>{selectedQuizName || 'Standard questions'}</p>
               </div>
-
-              <div className="player-modal-content">
-                {loadingPlayerAnswers ? (
-                  <div className="modal-loading">
-                    <div className="loading-spinner"></div>
-                    <p>Loading answers...</p>
-                  </div>
-                ) : !playerAnswers[selectedPlayerModal.player_id] || playerAnswers[selectedPlayerModal.player_id].length === 0 ? (
-                  <div className="modal-no-answers">
-                    <p>🎄 No answers submitted yet</p>
-                  </div>
-                ) : (
-                  <div className="modal-answers-grid">
-                    {playerAnswers[selectedPlayerModal.player_id].map((answer) => (
-                      <div 
-                        key={answer.day_number} 
-                        className={`modal-answer-card ${answer.is_correct ? 'card-correct' : 'card-incorrect'}`}
-                      >
-                        <div className="modal-answer-header">
-                          <span className="modal-question-num">Question #{answer.day_number}</span>
-                          <span className={`modal-status-badge ${answer.is_correct ? 'badge-correct' : 'badge-incorrect'}`}>
-                            {answer.is_correct ? '✓ Correct' : '✗ Incorrect'}
-                          </span>
-                        </div>
-
-                        <div className="modal-answer-body">
-                          <div className="modal-answer-section">
-                            <span className="modal-label">Question:</span>
-                            <p className="modal-question-text">{answer.question_text}</p>
-                          </div>
-
-                          <div className="modal-answer-section">
-                            <span className="modal-label">Their Answer:</span>
-                            <p className={`modal-player-answer ${!answer.is_correct ? 'wrong-answer' : ''}`}>
-                              {answer.player_answer}
-                            </p>
-                          </div>
-
-                          {!answer.is_correct && (
-                            <div className="modal-answer-section">
-                              <span className="modal-label">Correct Answer:</span>
-                              <p className="modal-correct-answer">{answer.correct_answer}</p>
-                            </div>
-                          )}
-
-                          {answer.ai_verified && (
-                            <div className="modal-ai-info">
-                              <span className="modal-ai-badge">
-                                🤖 AI Verified ({answer.ai_confidence}% confidence)
-                              </span>
-                              <p className="modal-ai-reasoning">{answer.ai_reasoning}</p>
-                            </div>
-                          )}
-
-                          <div className="modal-answer-section modal-points-section">
-                            <span className="modal-label">Points:</span>
-                            {editingAnswer === `${selectedPlayerModal.player_id}-${answer.day_number}` ? (
-                              <div className="modal-points-edit">
-                                <input
-                                  type="number"
-                                  value={tempPoints}
-                                  onChange={(e) => setTempPoints(e.target.value)}
-                                  className="modal-points-input"
-                                  min="0"
-                                  max="10"
-                                />
-                                <button className="modal-save-btn" onClick={() => saveAnswerPoints(selectedPlayerModal.player_id, answer.day_number, answer.is_correct)}>
-                                  ✓ Save
-                                </button>
-                                <button className="modal-cancel-btn" onClick={cancelEditingAnswer}>
-                                  ✗ Cancel
-                                </button>
-                              </div>
-                            ) : (
-                              <div className="modal-points-display">
-                                <span className="modal-points-value">{answer.points_earned} pts</span>
-                                <button 
-                                  className="modal-edit-points-btn"
-                                  onClick={() => startEditingAnswer(selectedPlayerModal.player_id, answer.day_number, answer.points_earned)}
-                                >
-                                  ✏️ Edit Points
-                                </button>
-                              </div>
-                            )}
-                          </div>
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
+              <button type="button" className="history-close" onClick={closeResults} aria-label="Close results">×</button>
+            </header>
+            <div className="quiz-dialog-body">
+              <dl className="history-stats history-results-stats">
+                <div><dt>Players</dt><dd>{quizResults.players.length}</dd></div>
+                <div><dt>Average score</dt><dd>
+                  {quizResults.players.length > 0
+                    ? Math.round(quizResults.players.reduce((sum, player) => sum + player.score, 0) / quizResults.players.length)
+                    : 0} pts
+                </dd></div>
+              </dl>
+              <h3 className="history-section-title">Player rankings</h3>
+              <ol className="history-ranking">
+                {quizResults.players.map((player, index) => (
+                  <li key={player.player_id}>
+                    <button type="button" className="history-player" onClick={() => openPlayerModal(player)}>
+                      <span className="history-rank">#{index + 1}</span>
+                      <span className="history-player-info">
+                        <strong>{player.username}</strong>
+                        <small>{player.correct_answers}/{player.questions_answered} correct</small>
+                      </span>
+                      <strong>{player.score} pts</strong>
+                      <span className="history-player-arrow" aria-hidden="true">→</span>
+                    </button>
+                  </li>
+                ))}
+              </ol>
             </div>
-          </div>
+          </QuizDialog>
+        )}
+
+        {selectedPlayer && (
+          <QuizDialog className="history-player-dialog" titleId="history-player-title"
+            busy={savingAnswer} onDismiss={closePlayerModal}>
+            <header className="quiz-dialog-header history-dialog-header">
+              <div>
+                <h2 id="history-player-title">{selectedPlayer.username}’s answers</h2>
+                <p>{selectedPlayer.score} pts · {selectedPlayer.correct_answers}/{selectedPlayer.questions_answered} correct</p>
+              </div>
+              <button type="button" className="history-close" onClick={closePlayerModal}
+                disabled={savingAnswer} aria-label="Close answers">×</button>
+            </header>
+            <div className="quiz-dialog-body">
+              {error && <p className="quiz-dialog-error" role="alert">{error}</p>}
+              {loadingPlayerAnswers ? (
+                <p role="status">Loading answers…</p>
+              ) : playerAnswers[selectedPlayerId]?.length ? (
+                <ul className="history-answers">
+                  {playerAnswers[selectedPlayerId].map(answer => (
+                    <li key={answer.day_number} className="history-answer">
+                      <header>
+                        <h3>Day {answer.day_number}</h3>
+                        <span className="history-answer-status" data-correct={answer.is_correct}>
+                          {answer.is_correct ? 'Correct' : 'Incorrect'}
+                        </span>
+                      </header>
+                      <p className="history-question">{answer.question_text}</p>
+                      <dl>
+                        <dt>Player’s answer</dt><dd>{answer.player_answer}</dd>
+                        {!answer.is_correct && <><dt>Correct answer</dt><dd>{answer.correct_answer}</dd></>}
+                        {answer.ai_verified && (
+                          <><dt>AI verified ({answer.ai_confidence}% confidence)</dt><dd>{answer.ai_reasoning}</dd></>
+                        )}
+                      </dl>
+                      <div className="history-answer-points">
+                        {editingAnswer === `${selectedPlayerId}-${answer.day_number}` ? (
+                          <form onSubmit={event => {
+                            event.preventDefault();
+                            saveAnswerPoints(selectedPlayerId, answer.day_number, answer.is_correct);
+                          }}>
+                            <label htmlFor="history-points">Points</label>
+                            <input id="history-points" type="number" value={tempPoints}
+                              onChange={event => setTempPoints(event.target.value)} min="0"
+                              disabled={savingAnswer} autoFocus />
+                            <button type="submit" className="quiz-action quiz-action-primary" disabled={savingAnswer}>
+                              {savingAnswer ? 'Saving…' : 'Save'}
+                            </button>
+                            <button type="button" className="quiz-action" onClick={cancelEditingAnswer}
+                              disabled={savingAnswer}>Cancel</button>
+                          </form>
+                        ) : (
+                          <>
+                            <strong>{answer.points_earned} pts</strong>
+                            <button type="button" className="quiz-action" disabled={savingAnswer}
+                              onClick={() => startEditingAnswer(selectedPlayerId, answer.day_number, answer.points_earned)}>
+                              Edit points
+                            </button>
+                          </>
+                        )}
+                      </div>
+                    </li>
+                  ))}
+                </ul>
+              ) : !error && (
+                <p>No answers submitted yet.</p>
+              )}
+            </div>
+          </QuizDialog>
+        )}
+
+        {quizToDelete && (
+          <QuizDeleteDialog quiz={quizToDelete} onDismiss={() => setQuizToDelete(null)} onDeleted={quizId => {
+            setQuizzes(items => items.filter(quiz => quiz.quiz_id !== quizId));
+            setQuizToDelete(null);
+          }} />
         )}
       </div>
-    </div>
+    </main>
   );
 }
 

@@ -79,11 +79,61 @@ class TeamDrawTests(unittest.IsolatedAsyncioTestCase):
         repeat = await self.client.post(base + "/join", json={"username": "Solo"})
         self.assertFalse(repeat.json()["started"])
         self.assertEqual(first.json()["player_id"], repeat.json()["player_id"])
+        history = (await self.client.get("/api/user/quiz-history", headers=self.host)).json()["quizzes"]
+        self.assertEqual(history[0]["player_count"], 1)
+        self.assertEqual(history[0]["player_names"], ["Solo"])
+        self.assertEqual((await self.client.get("/api/user/quiz-history", headers=self.other)).json()["quizzes"], [])
         self.assertEqual((await self.client.put(
             base + "/team-draw", json={"roster": [], "team_size": 2}, headers=self.host,
         )).status_code, 409)
         self.assertEqual((await self.client.post(base + "/start", params={"host_id": quiz["host_id"]})).status_code, 200)
         self.assertTrue((await self.client.get(base + "/check")).json()["started"])
+
+    async def test_standard_question_preview_requires_auth_and_orders_days(self):
+        with closing(sqlite3.connect(self.main.DB_PATH)) as conn, conn:
+            conn.executemany("INSERT INTO questions (day_number, question_text, correct_answer) VALUES (?, ?, ?)", [
+                (7, "Name the reindeer.", "Rudolph"),
+                (1, "Name the season.", "Winter"),
+            ])
+        path = "/api/questions/standard"
+        self.assertIn((await self.client.get(path)).status_code, (401, 403))
+        response = await self.client.get(path, headers=self.host)
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json(), {"questions": [
+            {"day_number": 1, "question_text": "Name the season."},
+            {"day_number": 7, "question_text": "Name the reindeer."},
+        ]})
+
+    async def test_organizer_can_delete_waiting_and_started_quizzes(self):
+        waiting_id = (await self.create_quiz())["quiz_id"]
+        waiting = f"/api/quiz/{waiting_id}"
+        self.assertEqual((await self.client.delete(waiting, headers=self.other)).status_code, 404)
+        self.assertEqual((await self.client.delete(waiting, headers=self.host)).status_code, 200)
+        self.assertEqual((await self.client.get(waiting + "/check")).status_code, 404)
+
+        with closing(sqlite3.connect(self.main.DB_PATH)) as conn, conn:
+            conn.execute("INSERT INTO questions (day_number, question_text, correct_answer) VALUES (1, 'Which season?', 'Winter')")
+        started_id = (await self.create_quiz())["quiz_id"]
+        started = f"/api/quiz/{started_id}"
+        player = (await self.client.post(started + "/join", json={"username": "Ada"})).json()
+        self.assertEqual((await self.client.post(started + "/start", headers=self.host)).status_code, 200)
+        self.assertEqual((await self.client.post(started + "/questions/1/reveal", headers=self.host)).status_code, 200)
+        self.assertEqual((await self.client.delete(started, headers=self.other)).status_code, 404)
+
+        def delete_during_scoring(*args):
+            self.main.delete_quiz(started_id, {"user_id": "organizer"})
+            return {"method": "test", "is_match": True}
+
+        with patch.object(self.main, "check_answer_with_ai", side_effect=delete_during_scoring):
+            submission = await self.client.post("/api/questions/1/answer", json={
+                "quiz_id": started_id, "player_id": player["player_id"], "answer": "Winter",
+            })
+        self.assertEqual(submission.status_code, 404, submission.text)
+        history = await self.client.get("/api/user/quiz-history", headers=self.host)
+        self.assertEqual(history.json()["quizzes"], [])
+        with closing(sqlite3.connect(self.main.DB_PATH)) as conn:
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM player_answers").fetchone()[0], 0)
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM players").fetchone()[0], 0)
 
     async def test_host_controls_keep_intro_and_answers_private_and_sync_the_display(self):
         question_set = await self.client.post("/api/question-sets", json={"name": "Christmas"}, headers=self.host)

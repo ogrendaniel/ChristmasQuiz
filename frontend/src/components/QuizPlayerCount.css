@@ -1,0 +1,49 @@
+.quiz-player-count {
+  position: relative;
+  display: inline-block;
+}
+
+.quiz-player-count-button {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  font: inherit;
+  text-decoration: underline dotted;
+  text-underline-offset: 3px;
+}
+
+.quiz-player-count-button:focus-visible,
+.quiz-player-names:focus-visible {
+  outline: 2px solid #98613f;
+  outline-offset: 3px;
+}
+
+.quiz-player-names {
+  position: absolute;
+  z-index: 4;
+  top: 100%;
+  left: 0;
+  width: min(13rem, calc(100vw - 24px));
+  max-height: 12rem;
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 7px 11px;
+  border: 1px solid #ae8354;
+  border-radius: 6px;
+  background: #fff8e9;
+  color: #483128;
+  box-shadow: 0 8px 20px #21170d3d;
+  font: 400 0.86rem / 1.4 system-ui, sans-serif;
+  list-style: none;
+}
+
+.quiz-player-names li {
+  padding-block: 4px;
+  overflow-wrap: anywhere;
+}
+
+.quiz-player-names li + li {
+  border-top: 1px solid #dec8a5;
+}
