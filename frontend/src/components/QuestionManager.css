@@ -278,6 +278,20 @@
   gap: 7px;
 }
 
+.manager-file-field {
+  display: grid;
+  min-width: 0;
+  gap: 5px;
+}
+
+.manager-editor input[type='file'] {
+  width: 100%;
+}
+
+.manager-remove-video {
+  justify-self: start;
+}
+
 .manager-editor-footer {
   padding-top: 4px;
 }

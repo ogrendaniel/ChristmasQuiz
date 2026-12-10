@@ -6,6 +6,9 @@ import QuestionPage from './QuestionPage';
 
 const days = Array.from({ length: 24 }, (_, index) => index + 1);
 const pictureFields = ['image_1', 'image_2', 'image_3', 'image_4', 'image_5'];
+const uploadPath = '/api/question-media/';
+const pictureTypes = 'image/*,.heic,.heif';
+const videoTypes = 'video/*,.mov';
 
 async function request(path, options) {
   const response = await fetchAuthAPI(API_URL + path, options);
@@ -27,7 +30,8 @@ function makeDraft(day, question) {
   const pictures = pictureFields.map(field => {
     const value = question?.[field] || '';
     const localPath = localImagePath(value);
-    return { source: localPath ? 'local' : 'url', value };
+    const source = value.startsWith(uploadPath) ? 'upload' : localPath ? 'local' : 'url';
+    return { id: field, source, value };
   });
   const lastPicture = pictures.reduce((last, picture, index) => picture.value ? index : last, -1);
 
@@ -37,7 +41,10 @@ function makeDraft(day, question) {
     intro: question?.intro_text || '',
     prompt: question?.question_text || '',
     answer: question?.correct_answer || '',
-    video: question?.video_url || '',
+    video: {
+      source: question?.video_url && !question.video_url.startsWith(uploadPath) ? 'url' : 'upload',
+      value: question?.video_url || '',
+    },
     pictures: pictures.slice(0, lastPicture + 1),
   };
 }
@@ -51,13 +58,23 @@ function questionPayload(draft) {
     question_text: draft.prompt,
     correct_answer: draft.answer,
     intro_text: draft.intro.trim() || null,
-    video_url: draft.video.trim(),
+    video_url: draft.video.value.trim(),
     ...pictures,
   };
 }
 
+function selectedFiles(draft) {
+  const files = {};
+  draft.pictures.forEach((picture, index) => {
+    if (picture.file) files[pictureFields[index]] = picture.file;
+  });
+  if (draft.video.file) files.video_url = draft.video.file;
+  return files;
+}
+
 function videoPreviewUrl(value) {
   try {
+    if (value.startsWith(uploadPath)) return API_URL + value;
     const url = new URL(value);
     return ['http:', 'https:'].includes(url.protocol) ? url.href : '';
   } catch {
@@ -114,8 +131,13 @@ function QuestionManager({ onBack }) {
   const [availableImages, setAvailableImages] = useState([]);
   const [preview, setPreview] = useState(null);
   const editorHeading = useRef(null);
+  const pictureId = useRef(0);
   const selectedSet = questionSets.find(set => set.id === selectedSetId);
   const availableDays = days.filter(day => !questions.some(question => question.day_number === day));
+
+  useEffect(() => () => {
+    preview?.objectUrls.forEach(url => URL.revokeObjectURL(url));
+  }, [preview]);
 
   const refreshSets = useCallback(async (signal) => {
     const data = await request('/api/question-sets', { signal });
@@ -226,11 +248,27 @@ function QuestionManager({ onBack }) {
     if (!selectedSetId || !draft) return;
 
     mutate(async () => {
-      const path = '/api/question-sets/' + selectedSetId + '/questions';
-      await request(draft.editing ? path + '/' + draft.day : path, {
-        method: draft.editing ? 'PUT' : 'POST',
-        body: JSON.stringify(questionPayload(draft)),
-      });
+      const base = '/api/question-sets/' + selectedSetId;
+      const payload = JSON.stringify(questionPayload(draft));
+      const files = Object.entries(selectedFiles(draft));
+      if (files.length) {
+        for (const [field, file] of files) {
+          const video = field === 'video_url';
+          const limit = video ? 50 : 8;
+          if (file.size > limit * 1024 * 1024) {
+            throw new Error(`Choose a ${video ? 'video' : 'picture'} up to ${limit} MB.`);
+          }
+        }
+        const form = new FormData();
+        form.append('question', payload);
+        files.forEach(([field, file]) => form.append(field, file));
+        await request(base + '/questions-with-media' + (draft.editing ? '?edit=true' : ''), {
+          method: 'POST', body: form,
+        });
+      } else {
+        const path = base + '/questions' + (draft.editing ? '/' + draft.day : '');
+        await request(path, { method: draft.editing ? 'PUT' : 'POST', body: payload });
+      }
       setDraft(null);
       await Promise.all([refreshQuestions(selectedSetId), refreshSets()]);
     });
@@ -256,12 +294,15 @@ function QuestionManager({ onBack }) {
   const updatePicture = (index, picture) => {
     setDraft(current => ({
       ...current,
-      pictures: current.pictures.map((existing, position) => position === index ? picture : existing),
+      pictures: current.pictures.map((existing, position) => position === index ? { id: existing.id, ...picture } : existing),
     }));
   };
 
-  const showPreview = (question) => {
-    const images = pictureFields.map(field => question[field]?.trim()).filter(Boolean).map(value => {
+  const showPreview = (question, files = {}) => {
+    const objectUrls = Object.fromEntries(
+      Object.entries(files).map(([field, file]) => [field, URL.createObjectURL(file)])
+    );
+    const images = pictureFields.map(field => objectUrls[field] || question[field]?.trim()).filter(Boolean).map(value => {
       const path = localImagePath(value);
       return path ? API_URL + path : value;
     });
@@ -270,7 +311,8 @@ function QuestionManager({ onBack }) {
       day_number: question.day_number,
       question_text: question.question_text.trim() || 'Your question will appear here.',
       images,
-      video_url: videoPreviewUrl(question.video_url),
+      video_url: objectUrls.video_url || videoPreviewUrl(question.video_url),
+      objectUrls: Object.values(objectUrls),
     });
   };
 
@@ -399,7 +441,7 @@ function QuestionManager({ onBack }) {
                               disabled={draft.pictures.length >= pictureFields.length}
                               onClick={() => updateDraft('pictures', [
                                 ...draft.pictures,
-                                { source: availableImages.length ? 'local' : 'url', value: '' },
+                                { id: 'new-' + pictureId.current++, source: 'upload', value: '' },
                               ])}
                             >
                               Add picture
@@ -408,16 +450,25 @@ function QuestionManager({ onBack }) {
                           {draft.pictures.map((picture, index) => {
                             const localPath = localImagePath(picture.value) || '';
                             return (
-                              <div className="manager-picture-row" key={index}>
+                              <div className="manager-picture-row" key={picture.id}>
                                 <select
                                   aria-label={'Source for picture ' + (index + 1)}
                                   value={picture.source}
                                   onChange={event => updatePicture(index, { source: event.target.value, value: '' })}
                                 >
-                                  <option value="local">Local picture</option>
+                                  <option value="upload">From your device</option>
+                                  <option value="local">On the server</option>
                                   <option value="url">Picture link</option>
                                 </select>
-                                {picture.source === 'local' ? (
+                                {picture.source === 'upload' && (
+                                  <div className="manager-file-field">
+                                    <input type="file" accept={pictureTypes}
+                                      aria-label={'Browse for picture ' + (index + 1)}
+                                      onChange={event => updatePicture(index, { ...picture, file: event.target.files[0] })} />
+                                    {picture.value && !picture.file && <small>Saved picture attached</small>}
+                                  </div>
+                                )}
+                                {picture.source === 'local' && (
                                   <select
                                     aria-label={'Local picture ' + (index + 1)}
                                     value={localPath}
@@ -429,7 +480,8 @@ function QuestionManager({ onBack }) {
                                     )}
                                     {availableImages.map(image => <option key={image.url} value={image.url}>{image.name}</option>)}
                                   </select>
-                                ) : (
+                                )}
+                                {picture.source === 'url' && (
                                   <input
                                     type="url"
                                     aria-label={'Picture link ' + (index + 1)}
@@ -451,17 +503,35 @@ function QuestionManager({ onBack }) {
                           })}
 
                           <div className="manager-field">
-                            <label htmlFor="manager-video">Video link</label>
-                            <input
-                              id="manager-video"
-                              type="url"
-                              pattern="https?://.+"
-                              placeholder="https://…"
-                              value={draft.video}
-                              onChange={event => updateDraft('video', event.target.value)}
-                              aria-describedby="manager-video-hint"
-                            />
-                            <p className="manager-muted" id="manager-video-hint">YouTube or a direct MP4 or WebM link.</p>
+                            <label htmlFor="manager-video-source">Video</label>
+                            <select id="manager-video-source" value={draft.video.source}
+                              onChange={event => updateDraft('video', { source: event.target.value, value: '' })}>
+                              <option value="upload">From your device</option>
+                              <option value="url">Video link</option>
+                            </select>
+                            {draft.video.source === 'upload' ? (
+                              <>
+                                <input type="file" accept={videoTypes} aria-label="Browse for video"
+                                  key={draft.video.clearCount || 0}
+                                  aria-describedby="manager-video-hint"
+                                  onChange={event => updateDraft('video', { ...draft.video, file: event.target.files[0] })} />
+                                {draft.video.value && !draft.video.file && <small>Saved video attached</small>}
+                                {(draft.video.value || draft.video.file) && (
+                                  <button type="button" className="manager-button manager-remove-video"
+                                    onClick={() => updateDraft('video', {
+                                      source: 'upload', value: '', clearCount: (draft.video.clearCount || 0) + 1,
+                                    })}>Remove video</button>
+                                )}
+                              </>
+                            ) : (
+                              <input type="url" pattern="https?://.+" placeholder="https://…"
+                                aria-label="Video link" value={draft.video.value}
+                                onChange={event => updateDraft('video', { ...draft.video, value: event.target.value })}
+                                aria-describedby="manager-video-hint" />
+                            )}
+                            <p className="manager-muted" id="manager-video-hint">
+                              {draft.video.source === 'upload' ? 'MP4, MOV or WebM, up to 50 MB.' : 'YouTube or a direct MP4 or WebM link.'}
+                            </p>
                           </div>
                         </div>
                       </fieldset>
@@ -481,7 +551,8 @@ function QuestionManager({ onBack }) {
                       </fieldset>
 
                       <footer className="manager-editor-footer">
-                        <button type="button" className="manager-button manager-preview-button" onClick={() => showPreview(questionPayload(draft))} disabled={saving}>
+                        <button type="button" className="manager-button manager-preview-button"
+                          onClick={() => showPreview(questionPayload(draft), selectedFiles(draft))} disabled={saving}>
                           Preview door
                         </button>
                         <div className="manager-actions">

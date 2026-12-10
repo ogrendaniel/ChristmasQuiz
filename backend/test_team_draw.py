@@ -1,7 +1,11 @@
 import asyncio
+import base64
 import importlib
+import io
+import json
 import os
 import sqlite3
+import subprocess
 import tempfile
 import unittest
 from contextlib import closing
@@ -9,6 +13,9 @@ from pathlib import Path
 from unittest.mock import patch
 
 import httpx
+from imageio_ffmpeg import get_ffmpeg_exe
+from PIL import Image
+from pillow_heif import from_pillow
 
 from team_draw import balanced_sizes
 
@@ -70,6 +77,22 @@ class TeamDrawTests(unittest.IsolatedAsyncioTestCase):
                 self.assertTrue(self.main.check_answer_with_ai(answer, expected, day)["is_match"])
         self.assertFalse(self.main.check_answer_with_ai("Cloetta", "1cm", 1)["is_match"])
         self.assertFalse(self.main.check_answer_with_ai("-1", "1cm", 1)["is_match"])
+
+    def test_day_17_awards_points_for_three_distinct_reindeer_from_the_configured_key(self):
+        key = "Dasher, Dancer, Prancer, Vixen, Comet, Cupid, Donner och Blitzen"
+        cases = {
+            "Cupid, DANCER och Dasher.": True,
+            "Vixen Donner\nBlitzen Comet, Rudolf": True,
+            "Dasher, dasher, Blitzen": False,
+            "Dasher, Dancer, Rudolf": False,
+            "Dancers, Comet, Vixen": False,
+        }
+        for answer, expected in cases.items():
+            with self.subTest(answer=answer):
+                result = self.main.check_answer_with_ai(answer, key, 17)
+                self.assertEqual(result["is_match"], expected)
+                self.assertEqual(result["method"], "rule_based")
+        self.assertTrue(self.main.check_answer_with_ai("Atlanta", "Atlanta", 17)["is_match"])
 
     async def test_solo_can_still_join_rejoin_and_start(self):
         quiz = await self.create_quiz()
@@ -206,6 +229,82 @@ class TeamDrawTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(page.headers["content-type"].startswith("text/html"))
         self.assertEqual(page.headers["cache-control"], "no-cache")
         self.assertIn('<div id="root"></div>', page.text)
+
+    async def test_question_upload_saves_privately_owned_files_and_serves_video_ranges(self):
+        created = await self.client.post("/api/question-sets", json={"name": "Uploads"}, headers=self.host)
+        set_id = created.json()["question_set_id"]
+        base = f"/api/question-sets/{set_id}"
+        upload_path = base + "/questions-with-media"
+        image = base64.b64decode(
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aO1sAAAAASUVORK5CYII="
+        )
+        mobile_photo = io.BytesIO()
+        from_pillow(Image.new("RGB", (64, 48), "green")).save(mobile_photo)
+        video_path = Path(self.scratch.name) / "phone.mov"
+        await asyncio.to_thread(
+            subprocess.run, [
+                get_ffmpeg_exe(), "-nostdin", "-v", "error", "-f", "lavfi",
+                "-i", "color=c=red:size=64x48:duration=1", "-threads", "1",
+                "-c:v", "libx264", str(video_path),
+            ], check=True, timeout=20,
+        )
+        fields = {"question": '{"day_number":1,"question_text":"The question","correct_answer":"The answer"}'}
+        files = {
+            "image_1": ("tree.png", image, "image/png"),
+            "image_2": ("phone.HEIC", mobile_photo.getvalue(), "image/heic"),
+            "video_url": ("phone.MOV", video_path.read_bytes(), "video/quicktime"),
+        }
+        media = Path(self.main.DB_PATH).parent / ".uploads"
+        denied = await self.client.post(upload_path, data=fields, files=files, headers=self.other)
+        self.assertEqual(denied.status_code, 404)
+        self.assertFalse(media.exists())
+
+        rejected = await self.client.post(upload_path, data=fields, files={
+            **files, "image_2": ("pretend.png", b"<svg></svg>", "image/png"),
+        }, headers=self.host)
+        self.assertEqual(rejected.status_code, 415)
+        self.assertEqual(list(media.iterdir()), [])
+        self.assertEqual((await self.client.get(base + "/questions", headers=self.host)).json()["questions"], [])
+
+        saved = await self.client.post(upload_path, data=fields, files=files, headers=self.host)
+        self.assertEqual(saved.status_code, 200, saved.text)
+        question = (await self.client.get(base + "/questions", headers=self.host)).json()["questions"][0]
+        self.assertRegex(question["image_1"], r"^/api/question-media/[0-9a-f]{32}\.png$")
+        self.assertRegex(question["image_2"], r"^/api/question-media/[0-9a-f]{32}\.jpg$")
+        self.assertRegex(question["video_url"], r"^/api/question-media/[0-9a-f]{32}\.mp4$")
+        self.assertEqual((await self.client.get(question["image_1"])).content, image)
+        photo = await self.client.get(question["image_2"])
+        self.assertEqual(photo.headers["content-type"], "image/jpeg")
+        with Image.open(io.BytesIO(photo.content)) as converted_photo:
+            self.assertEqual((converted_photo.format, converted_photo.size), ("JPEG", (64, 48)))
+        video = (await self.client.get(question["video_url"])).content
+        self.assertIn(b"ftyp", video[:16])
+        clip = await self.client.get(question["video_url"], headers={"Range": "bytes=4-11"})
+        self.assertEqual(clip.status_code, 206)
+        self.assertEqual(clip.content, video[4:12])
+        self.assertEqual(clip.headers["content-range"], f"bytes 4-11/{len(video)}")
+        self.assertEqual(clip.headers["content-type"], "video/mp4")
+        self.assertEqual((await self.client.get(question["video_url"], headers={"Range": f"bytes={len(video)}-"})).status_code, 416)
+
+        updated = await self.client.put(base + "/questions/1", headers=self.host, json={
+            "day_number": 1, "question_text": "Edited question", "correct_answer": "The answer",
+            "image_1": question["image_1"], "image_2": question["image_2"], "video_url": question["video_url"],
+        })
+        self.assertEqual(updated.status_code, 200, updated.text)
+        quiz_id = (await self.create_quiz(question_set_id=set_id))["quiz_id"]
+        live = (await self.client.get(f"/api/questions/1?quiz_id={quiz_id}")).json()
+        self.assertEqual(live["images"], [question["image_1"], question["image_2"]])
+        self.assertEqual(live["video_url"], question["video_url"])
+
+        edited_fields = {"question": json.dumps({**json.loads(fields["question"]), "image_2": question["image_2"]})}
+        edited = await self.client.post(upload_path + "?edit=true", data=edited_fields, files={
+            "image_1": ("tree.png", image, "image/png"),
+        }, headers=self.host)
+        self.assertEqual(edited.status_code, 200, edited.text)
+        replaced = (await self.client.get(base + "/questions", headers=self.host)).json()["questions"][0]
+        self.assertNotEqual(replaced["image_1"], question["image_1"])
+        self.assertEqual(replaced["image_2"], question["image_2"])
+        self.assertEqual(replaced["video_url"], question["video_url"])
 
     async def test_full_draw_claim_and_team_answers(self):
         quiz = await self.create_quiz()

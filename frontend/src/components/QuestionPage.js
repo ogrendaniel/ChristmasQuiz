@@ -114,6 +114,7 @@ function QuestionPage({ dayNumber, quizData, playerData, isHost, mediaOnly = fal
     const { signal } = controller;
     const objectUrls = [];
     const loadImage = async (imageUrl) => {
+      if (imageUrl.startsWith('blob:')) return imageUrl;
       try {
         // Fetch as a blob so fetchAPI can add the ngrok header.
         const response = await fetchAPI(imageUrl, { signal });

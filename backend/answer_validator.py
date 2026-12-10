@@ -14,6 +14,7 @@ class ValidationType(Enum):
     EXACT = "exact"           # Exact string match
     CONTAINS = "contains"     # Answer contains key terms
     LIST = "list"             # Multiple items in any order
+    MIN_DISTINCT_NAMES = "min_distinct_names"
     NUMERIC = "numeric"       # Numeric value with tolerance
     DURATION = "duration"     # Time converted to seconds before checking tolerance
     ANY_OF = "any_of"         # Any one of multiple correct answers
@@ -338,6 +339,11 @@ def validate_answer(user_answer: str, rule: ValidationRule) -> Dict:
         is_correct, reasoning = validate_contains(user_answer, rule)
     elif rule.validation_type == ValidationType.LIST:
         is_correct, reasoning = validate_list(user_answer, rule)
+    elif rule.validation_type == ValidationType.MIN_DISTINCT_NAMES:
+        names = set(re.findall(r"[^\W\d_]+", unicodedata.normalize("NFKC", user_answer).casefold()))
+        matched = len(names.intersection(name.casefold() for name in rule.correct_answers))
+        is_correct = matched >= rule.min_items
+        reasoning = f"{matched} of at least {rule.min_items} distinct correct names"
     elif rule.validation_type == ValidationType.NUMERIC:
         is_correct, reasoning = validate_numeric(user_answer, rule)
     elif rule.validation_type == ValidationType.DURATION:
@@ -366,6 +372,12 @@ def validate_answer(user_answer: str, rule: ValidationRule) -> Dict:
 # ============================================================================
 # QUESTION-SPECIFIC VALIDATION RULES
 # ============================================================================
+
+DAY_17_REINDEER = ValidationRule(
+    ValidationType.MIN_DISTINCT_NAMES,
+    ["Dasher", "Dancer", "Prancer", "Vixen", "Comet", "Cupid", "Donner", "Blitzen"],
+    min_items=3,
+)
 
 DAY_FIVE_STARS = ValidationRule(
     ValidationType.LIST,
@@ -573,11 +585,15 @@ QUESTION_RULES: Dict[int, ValidationRule] = {
 
 
 def get_validation_rule(day_number: int, correct_answer: Optional[str] = None) -> Optional[ValidationRule]:
-    """Apply a legacy day rule only when it accepts the configured answer."""
+    """Choose a day rule that matches the configured answer."""
     rule = QUESTION_RULES.get(day_number)
     if rule is None or correct_answer is None:
         return rule
     if day_number == 5 and validate_list(correct_answer, DAY_FIVE_STARS)[0]:
         return DAY_FIVE_STARS
+    if day_number == 17:
+        configured_names = {normalize_configured_answer(name) for name in split_list_answer(correct_answer)}
+        if configured_names == {name.casefold() for name in DAY_17_REINDEER.correct_answers}:
+            return DAY_17_REINDEER
     result = validate_answer(correct_answer, rule)
     return rule if result and result["is_correct"] else None

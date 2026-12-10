@@ -1,12 +1,13 @@
 from fastapi import FastAPI, HTTPException, Depends, Header, status, Request
+from fastapi.concurrency import run_in_threadpool
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import Response
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse
-from pydantic import BaseModel, EmailStr, Field, field_validator
+from pydantic import BaseModel, EmailStr, Field, ValidationError, field_validator
 from typing import List, Optional
-from contextlib import closing
+from contextlib import closing, ExitStack
 from urllib.parse import urlsplit
 import uuid
 from datetime import datetime, timedelta
@@ -20,6 +21,7 @@ import ollama
 import re
 from pathlib import Path
 from answer_validator import validate_answer, get_validation_rule, matches_configured_answer
+from question_media import MEDIA_ROUTE, media_directory, parse_question_upload, save_media, serve_media, upload_fields, uploaded_video_url
 from team_draw import init_team_tables, load_draw, everyone_joined, require_team_device, team_router
 
 # Load environment variables from .env file
@@ -321,6 +323,8 @@ class Question(BaseModel):
         if not value or not value.strip():
             return None
         value = value.strip()
+        if uploaded_video_url(value):
+            return value
         parsed = urlsplit(value)
         if parsed.scheme not in ("http", "https") or not parsed.hostname:
             raise ValueError("Use an HTTP or HTTPS video URL")
@@ -945,6 +949,10 @@ def get_image(filename: str):
     
     return FileResponse(file_path)
 
+@app.api_route(MEDIA_ROUTE + "{filename}", methods=["GET", "HEAD"], include_in_schema=False)
+def get_uploaded_question_media(filename: str, request: Request):
+    return serve_media(media_directory(DB_PATH), filename, request)
+
 @app.get("/api/question-sets")
 def get_user_question_sets(user_data: dict = Depends(verify_token)):
     """Get all question sets for the current user"""
@@ -1135,6 +1143,52 @@ def update_custom_question(set_id: str, day_number: int, data: Question, user_da
     conn.close()
     
     return {"message": "Question updated successfully"}
+
+
+def require_question_set_owner(set_id, user_data):
+    with closing(sqlite3.connect(DB_PATH)) as db:
+        owner = db.execute(
+            "SELECT 1 FROM custom_question_sets WHERE id = ? AND user_id = ?", (set_id, user_data["user_id"]),
+        ).fetchone()
+    if not owner:
+        raise HTTPException(404, "Question set not found")
+
+
+def save_question_with_files(set_id, edit, form, user_data):
+    metadata, files = upload_fields(form)
+    try:
+        question = Question.model_validate_json(metadata)
+    except ValidationError as error:
+        raise HTTPException(422, error.errors()[0]["msg"]) from error
+    with ExitStack() as cleanup:
+        directory = media_directory(DB_PATH)
+        try:
+            links = {
+                field: save_media(directory, file, field == "video_url", cleanup)
+                for field, file in files.items()
+            }
+        except OSError as error:
+            raise HTTPException(500, "Could not save the selected media.") from error
+        question = question.model_copy(update=links)
+        if edit:
+            result = update_custom_question(set_id, question.day_number, question, user_data)
+        else:
+            result = create_custom_question(set_id, question, user_data)
+        cleanup.pop_all()
+        return result
+
+
+@app.post("/api/question-sets/{set_id}/questions-with-media")
+async def upload_custom_question(
+    set_id: str, request: Request, edit: bool = False, user_data: dict = Depends(verify_token),
+):
+    await run_in_threadpool(require_question_set_owner, set_id, user_data)
+    form = await parse_question_upload(request)
+    try:
+        return await run_in_threadpool(save_question_with_files, set_id, edit, form, user_data)
+    finally:
+        await form.close()
+
 
 @app.delete("/api/question-sets/{set_id}/questions/{day_number}")
 def delete_custom_question(set_id: str, day_number: int, user_data: dict = Depends(verify_token)):

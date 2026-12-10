@@ -19,7 +19,7 @@ export const fetchAuthAPI = (url, options = {}) => {
     ...options,
     headers: {
       'Authorization': token ? `Bearer ${token}` : '',
-      'Content-Type': 'application/json',
+      ...(options.body instanceof FormData ? {} : { 'Content-Type': 'application/json' }),
       ...options.headers
     }
   });
