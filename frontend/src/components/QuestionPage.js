@@ -76,9 +76,11 @@ function QuestionPage({ dayNumber, quizData, playerData, isHost, mediaOnly = fal
   const questionUrl = `${API_URL}/api/questions/${dayNumber}?quiz_id=${quizId}`;
   const isPreview = Boolean(previewQuestion);
   const question = previewQuestion || liveQuestion;
-  const images = question?.images;
   const questionText = mediaOnly || (isPreview && !previewRevealed) ? null : question?.question_text;
   const isRevealed = typeof questionText === 'string';
+  const showMedia = isRevealed || mediaOnly;
+  const images = showMedia ? question?.images : undefined;
+  const videoUrl = showMedia ? question?.video_url : undefined;
   const Page = isPreview ? 'div' : 'main';
 
   useEffect(() => {
@@ -150,7 +152,7 @@ function QuestionPage({ dayNumber, quizData, playerData, isHost, mediaOnly = fal
         if (response.ok) {
           const data = await response.json();
           if (!signal.aborted && typeof data.question_text === 'string') {
-            setLiveQuestion(current => ({ ...current, question_text: data.question_text }));
+            setLiveQuestion(data);
             return;
           }
         }
@@ -270,9 +272,9 @@ function QuestionPage({ dayNumber, quizData, playerData, isHost, mediaOnly = fal
 
           {question && (
             <>
-              {(question.video_url || imageCount > 0) && (
+              {showMedia && (videoUrl || imageCount > 0) && (
                 <div className="question-intro">
-                  {question.video_url && <QuestionVideo url={question.video_url} autoPlay={mediaOnly} />}
+                  {videoUrl && <QuestionVideo url={videoUrl} autoPlay={mediaOnly} />}
                   {imageCount > 0 && (
                     <div className={`question-images question-images-${imageCount}`}>
                       {imageUrls.map((imageUrl, index) => (
@@ -285,11 +287,11 @@ function QuestionPage({ dayNumber, quizData, playerData, isHost, mediaOnly = fal
                 </div>
               )}
 
-              {mediaOnly && !question.video_url && !question.images?.length && (
+              {mediaOnly && !videoUrl && !images?.length && (
                 <p className="question-message" role="status">Media unavailable.</p>
               )}
 
-              {isPreview && !question.video_url && !images?.length && !isRevealed && (
+              {isPreview && !question.video_url && !question.images?.length && !isRevealed && (
                 <p className="question-message question-preview-empty">Add a picture or video to see it here.</p>
               )}
 

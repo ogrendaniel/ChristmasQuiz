@@ -292,9 +292,28 @@ class TeamDrawTests(unittest.IsolatedAsyncioTestCase):
         })
         self.assertEqual(updated.status_code, 200, updated.text)
         quiz_id = (await self.create_quiz(question_set_id=set_id))["quiz_id"]
-        live = (await self.client.get(f"/api/questions/1?quiz_id={quiz_id}")).json()
-        self.assertEqual(live["images"], [question["image_1"], question["image_2"]])
-        self.assertEqual(live["video_url"], question["video_url"])
+        quiz_path = f"/api/quiz/{quiz_id}"
+        question_path = f"/api/questions/1?quiz_id={quiz_id}"
+        joined = await self.client.post(quiz_path + "/join", json={"username": "Ada"})
+        self.assertEqual(joined.status_code, 200, joined.text)
+        self.assertEqual((await self.client.post(quiz_path + "/start", headers=self.host)).status_code, 200)
+        self.assertEqual((await self.client.put(
+            quiz_path + "/presentation", json={"day_number": 1}, headers=self.host,
+        )).status_code, 200)
+        self.assertEqual((await self.client.get(question_path)).json(), {
+            "day_number": 1, "question_text": None, "images": [], "video_url": None,
+        })
+        self.assertEqual((await self.client.post(quiz_path + "/questions/1/reveal", headers=self.host)).status_code, 200)
+        self.assertEqual((await self.client.get(question_path)).json(), {
+            "day_number": 1, "question_text": "Edited question",
+            "images": [question["image_1"], question["image_2"]], "video_url": question["video_url"],
+        })
+        submitted = await self.client.post("/api/questions/1/answer", json={
+            "quiz_id": quiz_id, "player_id": joined.json()["player_id"], "answer": "The answer",
+        })
+        self.assertEqual(submitted.status_code, 200, submitted.text)
+        leaderboard = (await self.client.get(quiz_path + "/leaderboard")).json()
+        self.assertEqual(leaderboard["completed_days"]["1"], {"image_url": question["image_1"], "has_video": True})
 
         edited_fields = {"question": json.dumps({**json.loads(fields["question"]), "image_2": question["image_2"]})}
         edited = await self.client.post(upload_path + "?edit=true", data=edited_fields, files={

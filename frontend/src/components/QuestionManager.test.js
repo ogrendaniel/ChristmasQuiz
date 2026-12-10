@@ -37,6 +37,9 @@ test('previews device files and sends them with the saved question', async () =>
     fireEvent.change(screen.getByLabelText('Browse for video'), { target: { files: [clip] } });
 
     fireEvent.click(screen.getByRole('button', { name: 'Preview door' }));
+    expect(screen.queryByRole('img', { name: 'Question visual 1' })).toBeNull();
+    expect(screen.queryByLabelText('Intro video')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Reveal question' }));
     expect(await screen.findByRole('img', { name: 'Question visual 1' })).toHaveAttribute('src', 'blob:tree.png');
     expect(screen.getByLabelText('Intro video')).toHaveAttribute('src', 'blob:intro.mp4');
     expect(fetchAuthAPI.mock.calls.some(([path]) => path.endsWith('questions-with-media'))).toBe(false);
