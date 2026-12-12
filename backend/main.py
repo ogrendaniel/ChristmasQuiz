@@ -1750,7 +1750,7 @@ def get_standard_questions(user_data: dict = Depends(verify_token)):
 
 @app.get("/api/questions/{day_number}")
 def get_question(day_number: int, request: Request, response: Response, quiz_id: Optional[str] = None):
-    """Return the question and its media together once its host reveals it."""
+    """Return intro media and withhold the question text until the host reveals it."""
     with closing(sqlite3.connect(DB_PATH)) as conn:
         cursor = conn.cursor()
         question_set_id, revealed = None, True
@@ -1769,8 +1769,8 @@ def get_question(day_number: int, request: Request, response: Response, quiz_id:
     return {
         "day_number": row[0],
         "question_text": row[1] if revealed else None,
-        "images": [get_full_image_url(image, request) for image in row[3:8] if image] if revealed else [],
-        "video_url": row[8] if revealed else None,
+        "images": [get_full_image_url(image, request) for image in row[3:8] if image],
+        "video_url": row[8],
     }
 
 @app.post("/api/quiz/{quiz_id}/questions/{day_number}/reveal")

@@ -99,7 +99,7 @@ function QuestionPreview({ question, onClose }) {
         <div className="manager-actions">
           {hasMedia && (
             <button className="manager-button" type="button" onClick={() => setCompleted(!completed)}>
-              {completed ? 'Back to reveal' : 'Completed door'}
+              {completed ? 'Back to intro' : 'Completed door'}
             </button>
           )}
           <button className="manager-button" type="button" onClick={() => dialogRef.current.close()} autoFocus>Close</button>
@@ -432,7 +432,7 @@ function QuestionManager({ onBack }) {
                       <fieldset className="manager-stage" disabled={saving}>
                         <legend>When the door opens</legend>
                         <div className="manager-stage-body">
-                          <p className="manager-muted">Pictures and video appear when you reveal the question.</p>
+                          <p className="manager-muted">Pictures and video appear before you reveal the question.</p>
                           <div className="manager-picture-heading">
                             <h4>Pictures</h4>
                             <button

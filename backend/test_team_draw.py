@@ -300,13 +300,14 @@ class TeamDrawTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.client.put(
             quiz_path + "/presentation", json={"day_number": 1}, headers=self.host,
         )).status_code, 200)
-        self.assertEqual((await self.client.get(question_path)).json(), {
-            "day_number": 1, "question_text": None, "images": [], "video_url": None,
-        })
+        intro = {
+            "day_number": 1, "question_text": None,
+            "images": [question["image_1"], question["image_2"]], "video_url": question["video_url"],
+        }
+        self.assertEqual((await self.client.get(question_path)).json(), intro)
         self.assertEqual((await self.client.post(quiz_path + "/questions/1/reveal", headers=self.host)).status_code, 200)
         self.assertEqual((await self.client.get(question_path)).json(), {
-            "day_number": 1, "question_text": "Edited question",
-            "images": [question["image_1"], question["image_2"]], "video_url": question["video_url"],
+            **intro, "question_text": "Edited question",
         })
         submitted = await self.client.post("/api/questions/1/answer", json={
             "quiz_id": quiz_id, "player_id": joined.json()["player_id"], "answer": "The answer",

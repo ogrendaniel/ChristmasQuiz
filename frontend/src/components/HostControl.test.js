@@ -68,13 +68,12 @@ test('the display follows the host and shows answer progress without a reveal bu
   window.matchMedia = () => ({ matches: true });
   let presentation = { day_number: null, revision: 0 };
   let revealed = false;
+  const introMedia = { images: ['blob:question-photo'], video_url: '/images/clip.mp4' };
   fetchAuthAPI.mockImplementation(async path => reply(path.endsWith('/presentation')
     ? presentation : { players: [{ id: 'ada', name: 'Ada', has_answered: true }] }));
   fetchAPI.mockImplementation(async path => reply(path.endsWith('/leaderboard')
     ? { leaderboard: [{ player_id: 'ada', rank: 1, username: 'Ada', score: 7 }] }
-    : revealed
-      ? { question_text: questionText, images: ['blob:question-photo'], video_url: '/images/clip.mp4' }
-      : { question_text: null, images: [], video_url: null }));
+    : { ...introMedia, question_text: revealed ? questionText : null }));
   const { unmount } = render(<QuizPage quizData={{ quiz_id: quizId }} isHost />);
   try {
     await act(async () => {});
@@ -82,15 +81,16 @@ test('the display follows the host and shows answer progress without a reveal bu
     presentation = { day_number: 1, revision: 1 };
     await act(async () => { jest.advanceTimersByTime(1200); });
     expect(screen.getByRole('heading', { name: 'Day 1' })).toBeVisible();
-    expect(screen.queryByRole('img', { name: 'Question visual 1' })).toBeNull();
-    expect(screen.queryByLabelText('Intro video')).toBeNull();
+    expect(screen.getByRole('img', { name: 'Question visual 1' })).toBeVisible();
+    expect(screen.getByLabelText('Intro video')).toBeVisible();
+    expect(screen.queryByRole('heading', { name: questionText })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Reveal question' })).not.toBeInTheDocument();
 
     revealed = true;
     await act(async () => { jest.advanceTimersByTime(1500); });
     expect(screen.getByRole('heading', { name: questionText })).toBeVisible();
-    expect(screen.getByRole('img', { name: 'Question visual 1' })).toBeVisible();
-    expect(screen.getByLabelText('Intro video')).toBeVisible();
+    expect(screen.queryByRole('img', { name: 'Question visual 1' })).not.toBeInTheDocument();
+    expect(screen.queryByLabelText('Intro video')).not.toBeInTheDocument();
     expect(screen.getByRole('img', { name: 'Answered' })).toBeVisible();
     expect(screen.getByText('Leaderboard')).toBeVisible();
 

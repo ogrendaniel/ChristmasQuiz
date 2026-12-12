@@ -198,31 +198,6 @@
   margin-top: 0;
 }
 
-.question-display-revealed .question-intro {
-  grid-row: 4;
-  min-width: 0;
-}
-
-@media (min-width: 900px) {
-  .question-display-revealed .question-card:has(.question-intro):has(.question-player-status) {
-    grid-template-columns: minmax(0, 3fr) minmax(210px, 2fr);
-  }
-
-  .question-display-revealed .question-card:has(.question-player-status) .question-intro,
-  .question-display-revealed .question-card:has(.question-intro) .question-player-status {
-    grid-row: 3;
-    align-self: start;
-  }
-
-  .question-display-revealed .question-card:has(.question-player-status) .question-intro {
-    grid-column: 1;
-  }
-
-  .question-display-revealed .question-card:has(.question-intro) .question-player-status {
-    grid-column: 2;
-  }
-}
-
 .question-player-status,
 .question-answer-form {
   max-width: 550px;

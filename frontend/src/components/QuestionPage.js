@@ -78,7 +78,7 @@ function QuestionPage({ dayNumber, quizData, playerData, isHost, mediaOnly = fal
   const question = previewQuestion || liveQuestion;
   const questionText = mediaOnly || (isPreview && !previewRevealed) ? null : question?.question_text;
   const isRevealed = typeof questionText === 'string';
-  const showMedia = isRevealed || mediaOnly;
+  const showMedia = !isRevealed;
   const images = showMedia ? question?.images : undefined;
   const videoUrl = showMedia ? question?.video_url : undefined;
   const Page = isPreview ? 'div' : 'main';
