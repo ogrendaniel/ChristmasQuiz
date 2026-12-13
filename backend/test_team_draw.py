@@ -28,7 +28,7 @@ class TeamDrawTests(unittest.IsolatedAsyncioTestCase):
         working_directory = os.getcwd()
         try:
             os.chdir(cls.scratch.name)
-            with patch.dict(os.environ, {"USE_OLLAMA": "false", "SECRET_KEY": "team-draw-test-key"}):
+            with patch.dict(os.environ, {"USE_OPENAI": "false", "USE_OLLAMA": "false", "SECRET_KEY": "team-draw-test-key"}):
                 cls.main = importlib.import_module("main")
         finally:
             os.chdir(working_directory)
@@ -61,6 +61,41 @@ class TeamDrawTests(unittest.IsolatedAsyncioTestCase):
         chat.assert_called_once()
         self.assertFalse(result["is_match"])
         self.assertEqual(result["method"], "exact_fallback")
+
+    async def test_openai_grading_uses_the_question_and_saves_uncertainty_as_zero(self):
+        created = await self.client.post("/api/question-sets", json={"name": "Alias quiz"}, headers=self.host)
+        set_id = created.json()["question_set_id"]
+        question = {"day_number": 1, "question_text": "Which creature pulls the sleigh?", "correct_answer": "reindeer"}
+        response = await self.client.post(f"/api/question-sets/{set_id}/questions", json=question, headers=self.host)
+        self.assertEqual(response.status_code, 200, response.text)
+
+        quiz_id = (await self.create_quiz(question_set_id=set_id))["quiz_id"]
+        base = f"/api/quiz/{quiz_id}"
+        first = (await self.client.post(base + "/join", json={"username": "Holly"})).json()["player_id"]
+        second = (await self.client.post(base + "/join", json={"username": "Tinsel"})).json()["player_id"]
+        third = (await self.client.post(base + "/join", json={"username": "Fir"})).json()["player_id"]
+        self.assertEqual((await self.client.post(base + "/start", headers=self.host)).status_code, 200)
+        self.assertEqual((await self.client.post(base + "/questions/1/reveal", headers=self.host)).status_code, 200)
+
+        with patch.object(self.main, "USE_OPENAI", True), patch.object(
+            self.main, "grade_openai_answer", side_effect=["equivalent", "uncertain", TimeoutError],
+        ) as grade:
+            for player_id, candidate, points in (
+                (first, "caribou", 10), (second, "deer", 0), (third, "another answer", 0),
+            ):
+                answer = {"quiz_id": quiz_id, "player_id": player_id, "answer": candidate}
+                response = await self.client.post("/api/questions/1/answer", json=answer)
+                self.assertEqual(response.status_code, 200, response.text)
+                self.assertEqual(response.json()["points_earned"], points)
+                retry = await self.client.post("/api/questions/1/answer", json=answer)
+                self.assertEqual(retry.status_code, 400)
+            self.assertTrue(self.main.check_answer_with_ai("reindeer", "reindeer")["is_match"])
+            grade.assert_called()
+            self.assertEqual(grade.call_count, 3)
+            grade.assert_any_call("caribou", "reindeer", question["question_text"])
+
+        host_view = (await self.client.get(base + "/control", headers=self.host)).json()
+        self.assertEqual([player["points_earned"] for player in host_view["players"]].count(0), 2)
 
     def test_scoring_uses_this_years_answer_when_legacy_rules_do_not_apply(self):
         examples = (

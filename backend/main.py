@@ -8,6 +8,7 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel, EmailStr, Field, ValidationError, field_validator
 from typing import List, Optional
 from contextlib import closing, ExitStack
+from http.client import HTTPException as HTTPClientError
 from urllib.parse import urlsplit
 import uuid
 from datetime import datetime, timedelta
@@ -20,7 +21,8 @@ import jwt
 import ollama
 import re
 from pathlib import Path
-from answer_validator import validate_answer, get_validation_rule, matches_configured_answer
+from answer_validator import ValidationType, validate_answer, get_validation_rule, matches_configured_answer
+from openai_grader import OpenAIGradingError, grade_openai_answer
 from question_media import MEDIA_ROUTE, media_directory, parse_question_upload, save_media, serve_media, upload_fields, uploaded_video_url
 from team_draw import init_team_tables, load_draw, everyone_joined, require_team_device, team_router
 
@@ -32,6 +34,8 @@ logger = logging.getLogger(__name__)
 SECRET_KEY = os.getenv("SECRET_KEY", "your-secret-key-change-this-in-production")
 ALGORITHM = "HS256"
 ACCESS_TOKEN_EXPIRE_HOURS = 24 * 30  # 30 days
+
+USE_OPENAI = os.getenv("USE_OPENAI", "false").strip().lower() == "true"
 
 # Ollama Configuration
 OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "llama3.1")  # Can be changed to mistral, llama3, etc.
@@ -385,11 +389,13 @@ def verify_token(credentials: HTTPAuthorizationCredentials = Depends(security)) 
 app.include_router(team_router(lambda: DB_PATH, verify_token))
 
 
-def check_answer_with_ai(player_answer: str, correct_answer: str, day_number: int = None) -> dict:
+def check_answer_with_ai(
+    player_answer: str, correct_answer: str, day_number: Optional[int] = None, question_text: str = "",
+) -> dict:
     """
     Check if player's answer matches the correct answer.
     Uses rule-based validation first, with AI as fallback.
-    Returns dict with: is_match (bool), confidence (int 0-100), reasoning (str), method (str)
+    Returns the scoring decision and any available grading metadata.
     """
     # Try rule-based validation first if we have a rule for this day
     if day_number is not None:
@@ -397,8 +403,10 @@ def check_answer_with_ai(player_answer: str, correct_answer: str, day_number: in
         if validation_rule:
             result = validate_answer(player_answer, validation_rule)
             
-            # If rule-based validation worked, return the result
-            if result is not None:
+            # Keep custom list, date, and quantity rules authoritative.
+            if result is not None and (
+                result["is_correct"] or not USE_OPENAI or validation_rule.validation_type is not ValidationType.EXACT
+            ):
                 return {
                     "is_match": result["is_correct"],
                     "confidence": result["confidence"],
@@ -416,6 +424,29 @@ def check_answer_with_ai(player_answer: str, correct_answer: str, day_number: in
             "method": "exact"
         }
     
+    if USE_OPENAI:
+        try:
+            verdict = grade_openai_answer(player_answer, correct_answer, question_text)
+        except (OpenAIGradingError, HTTPClientError, OSError, ValueError, TypeError, KeyError) as error:
+            logger.warning("OpenAI answer grading unavailable (%s).", type(error).__name__)
+            return {
+                "is_match": False,
+                "confidence": None,
+                "reasoning": "No exact match. AI grading was unavailable.",
+                "method": "exact_fallback",
+            }
+        reasons = {
+            "equivalent": "OpenAI found the same complete answer.",
+            "different": "OpenAI found a different or incomplete answer.",
+            "uncertain": "OpenAI could not establish an unambiguous match.",
+        }
+        return {
+            "is_match": verdict == "equivalent",
+            "confidence": None,
+            "reasoning": reasons[verdict],
+            "method": "ai",
+        }
+
     if not USE_OLLAMA:
         # Ollama is disabled, return no match
         return {
@@ -1846,8 +1877,15 @@ def submit_answer(day_number: int, submission: AnswerSubmission, x_team_token: O
     correct_answer = row[2]
     user_answer = submission.answer
     
-    # Use rule-based validation first, then AI if needed
-    check_result = check_answer_with_ai(user_answer, correct_answer, day_number)
+    # Avoid a paid grading request when a retry repeats an already recorded answer.
+    if USE_OPENAI and cursor.execute(
+        "SELECT 1 FROM player_answers WHERE player_id = ? AND quiz_id = ? AND day_number = ?",
+        (submission.player_id, submission.quiz_id, day_number),
+    ).fetchone():
+        conn.close()
+        raise HTTPException(400, "Question already answered")
+
+    check_result = check_answer_with_ai(user_answer, correct_answer, day_number, row[1])
     is_correct = check_result["is_match"]
     points_earned = 10 if is_correct else 0
     
