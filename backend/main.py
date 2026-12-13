@@ -1938,7 +1938,7 @@ def submit_answer(day_number: int, submission: AnswerSubmission, x_team_token: O
     
     return {
         "is_correct": is_correct,
-        "correct_answer": correct_answer if not is_correct else None,
+        "correct_answer": correct_answer,
         "points_earned": points_earned,
         "total_score": total_score
     }

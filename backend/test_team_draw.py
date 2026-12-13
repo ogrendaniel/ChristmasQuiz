@@ -87,6 +87,7 @@ class TeamDrawTests(unittest.IsolatedAsyncioTestCase):
                 response = await self.client.post("/api/questions/1/answer", json=answer)
                 self.assertEqual(response.status_code, 200, response.text)
                 self.assertEqual(response.json()["points_earned"], points)
+                self.assertEqual(response.json()["correct_answer"], question["correct_answer"])
                 retry = await self.client.post("/api/questions/1/answer", json=answer)
                 self.assertEqual(retry.status_code, 400)
             self.assertTrue(self.main.check_answer_with_ai("reindeer", "reindeer")["is_match"])

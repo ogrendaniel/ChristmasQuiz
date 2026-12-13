@@ -368,7 +368,7 @@ function QuestionPage({ dayNumber, quizData, playerData, isHost, mediaOnly = fal
         >
           <span className="question-result-mark" aria-hidden="true">{result.is_correct ? '✦' : '×'}</span>
           <h2 id="question-result-heading">{result.is_correct ? 'Correct!' : 'Incorrect'}</h2>
-          {!result.is_correct && (
+          {result.correct_answer && (
             <p>Correct answer <strong>{result.correct_answer}</strong></p>
           )}
           <p><strong>{result.points_earned} pts</strong> earned · {result.total_score} total</p>

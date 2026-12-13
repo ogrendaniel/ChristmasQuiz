@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import { fetchAPI } from '../config';
 import QuestionPage from './QuestionPage';
 
@@ -39,6 +39,35 @@ test('players see intro media, then the answer form, and can replay media from a
   } finally {
     unmount();
     jest.useRealTimers();
+  }
+});
+
+test.each([
+  ['Father Christmas', true, 'Correct!'],
+  ['Easter Bunny', false, 'Incorrect'],
+])('shows the official answer after submitting %s', async (submission, correct, title) => {
+  const originalShowModal = HTMLDialogElement.prototype.showModal;
+  HTMLDialogElement.prototype.showModal = function () { this.setAttribute('open', ''); };
+  fetchAPI.mockImplementation(async url => ({
+    ok: true,
+    json: async () => url.endsWith('/answer')
+      ? { is_correct: correct, correct_answer: 'Santa Claus', points_earned: correct ? 10 : 0, total_score: 10 }
+      : { question_text: 'Who brings presents on Christmas Eve?' },
+  }));
+
+  try {
+    render(<QuestionPage dayNumber={1} playerData={{ quiz_id: 'quiz', player_id: 'player' }} onBack={jest.fn()} />);
+    const answer = await screen.findByRole('textbox', { name: 'Your answer' });
+    expect(screen.queryByText('Santa Claus')).not.toBeInTheDocument();
+    fireEvent.change(answer, { target: { value: submission } });
+    fireEvent.click(screen.getByRole('button', { name: 'Submit answer' }));
+
+    const result = await screen.findByRole('dialog', { name: title });
+    const officialAnswer = within(result).getByText('Santa Claus');
+    expect(officialAnswer).toBeVisible();
+    expect(officialAnswer.closest('p')).toHaveTextContent('Correct answer Santa Claus');
+  } finally {
+    HTMLDialogElement.prototype.showModal = originalShowModal;
   }
 });
 
