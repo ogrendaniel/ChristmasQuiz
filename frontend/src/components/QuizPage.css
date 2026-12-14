@@ -2,13 +2,38 @@
   min-height: 100vh;
   min-height: 100svh;
   padding: 0 clamp(12px, 3.5vw, 56px) clamp(22px, 4vw, 54px);
-  background: radial-gradient(ellipse at top, #21363a, #101f27 48%, #0b161d);
+  background:
+    radial-gradient(ellipse at 50% 4%, #62392c55, transparent 56%),
+    repeating-linear-gradient(45deg, #f8d99904 0 1px, transparent 1px 5px),
+    #112722;
   color: #fff0d3;
 }
 
 .calendar-shell {
   max-width: 1280px;
   margin-inline: auto;
+}
+
+.advent-calendar[data-entering] {
+  position: fixed;
+  z-index: 4;
+  top: var(--calendar-top);
+  left: 0;
+  width: var(--calendar-width);
+  overflow: clip;
+  box-shadow: 24px 0 #112722;
+}
+
+.advent-calendar[data-entering='doorway'] .calendar-heading {
+  animation: leave-calendar-heading var(--journey-duration) ease-out both;
+}
+
+.advent-calendar[data-entering='doorway'] .advent-board {
+  transform-origin: var(--door-origin);
+  will-change: transform;
+  animation:
+    center-open-door var(--journey-duration) cubic-bezier(0.35, 0, 0.3, 1) both,
+    approach-open-door var(--journey-duration) cubic-bezier(0.64, 0, 0.7, 1) both;
 }
 
 .calendar-heading {
@@ -18,7 +43,7 @@
   grid-template-columns: 1fr auto 1fr;
   align-items: center;
   gap: 16px;
-  min-height: 108px;
+  min-height: 116px;
   padding: 18px 0 20px;
 }
 
@@ -32,11 +57,13 @@
   font: 400 clamp(2rem, 5vw, 3.7rem) / 1.05 Georgia, serif;
   letter-spacing: -0.035em;
   text-align: center;
+  text-shadow: 0 2px 3px #241810, 0 0 37px #ed8a4c55;
 }
 
 .calendar-heading h1 span {
-  color: #e6b56b;
+  color: #f1c47b;
   font: 400 clamp(0.72rem, 1.5vw, 1.1rem) / 1 Georgia, serif;
+  text-shadow: 0 0 14px #f4c778a0;
 }
 
 .calendar-host-link {
@@ -142,32 +169,43 @@
 }
 
 .advent-board {
+  position: relative;
   display: grid;
   grid-template-columns: repeat(6, minmax(0, 1fr));
-  grid-auto-rows: clamp(76px, min(8vw, 12.5svh), 114px);
+  grid-auto-rows: clamp(76px, min(8.5vw, 13svh), 119px);
   gap: clamp(11px, 2.05vw, 28px);
   isolation: isolate;
   padding: clamp(17px, 4.4vw, 63px);
-  border: 1px solid #d3a76a;
-  border-radius: 8px;
+  border: 1px solid #e6bb7c;
+  border-radius: 12px;
   background:
-    linear-gradient(180deg, #06131726, #0c1a2366),
-    url('../assets/advent-village.webp') center / cover no-repeat #192c34;
-  box-shadow: 0 0 0 4px #171f20, 0 0 0 5px #8f7249, 0 20px 54px #0008;
+    radial-gradient(ellipse at 50% 65%, transparent 36%, #15181946),
+    url('../assets/advent-village.webp') center / cover no-repeat #203535;
+  box-shadow: 0 0 0 4px #692f2d, 0 0 0 5px #c28f5b, 0 0 0 9px #202723, 0 18px 50px #08100b;
+}
+
+.advent-board::before {
+  position: absolute;
+  inset: clamp(6px, 1.12vw, 14px);
+  border: 1px solid #f5d399a3;
+  border-radius: 7px;
+  box-shadow: 0 0 0 2px #15181165, inset 0 0 0 2px #15181165;
+  content: '';
+  pointer-events: none;
 }
 
 .advent-door {
-  --door-tint: #122b35b8;
-  --door-edge: #eed29eab;
+  --door-tint: #28494ae8;
+  --door-edge: #dfc08a;
   position: relative;
   display: block;
   width: auto;
   min-width: 0;
   height: 100%;
-  margin-inline: 8%;
+  margin-inline: 10%;
   padding: 0;
   border: 0;
-  border-radius: 3px;
+  border-radius: 5px;
   background: transparent;
   color: #fff0d3;
   font: inherit;
@@ -177,26 +215,26 @@
 }
 
 .advent-door:nth-child(4n + 2) {
-  --door-tint: #522a2aaf;
+  --door-tint: #65332fe8;
   transform: translateY(5px);
 }
 
 .advent-door:nth-child(4n + 3) {
-  --door-tint: #183c35b8;
+  --door-tint: #294d3ce8;
   transform: translateY(-5px);
 }
 
 .advent-door:nth-child(4n + 4) {
-  --door-tint: #443422b5;
+  --door-tint: #57432be8;
 }
 
 .advent-door[data-status='next'] {
-  --door-tint: #812f29e8;
+  --door-tint: #8d302a;
   --door-edge: #ffe0a2;
 }
 
 .advent-door[data-status='locked'] {
-  --door-edge: #e6c89a86;
+  --door-edge: #dbc292af;
   cursor: help;
 }
 
@@ -228,22 +266,39 @@
 }
 
 .door-leaf {
-  border: 1px dashed var(--door-edge);
-  background: linear-gradient(145deg, #ffffff10, #0000003d), var(--door-tint);
-  box-shadow: inset 0 0 0 4px #08121639, 0 3px 9px #07131172;
+  border: 1px solid var(--door-edge);
+  background:
+    radial-gradient(ellipse at 48% -15%, #ffdf9330, transparent 80%),
+    repeating-linear-gradient(0deg, #ffffff05 0 1px, #00000008 1px 3px, transparent 3px 5px),
+    linear-gradient(145deg, #ffffff08, #05090352), var(--door-tint);
+  box-shadow: inset 0 0 0 3px #170f0b52, 0 4px 10px #09110dc9;
   transform-origin: left center;
   transition: border-color 180ms, box-shadow 180ms, transform 180ms;
 }
 
+.door-leaf::before {
+  position: absolute;
+  inset: 5px;
+  border: 1px solid #f1ca884a;
+  border-radius: 3px;
+  background:
+    linear-gradient(135deg, #eac28070 4px, transparent 4px) top left,
+    linear-gradient(225deg, #eac28070 4px, transparent 4px) top right,
+    linear-gradient(45deg, #eac28070 4px, transparent 4px) bottom left,
+    linear-gradient(315deg, #eac28070 4px, transparent 4px) bottom right;
+  background-size: 7px 7px;
+  background-repeat: no-repeat;
+  content: '';
+}
+
 .advent-door[data-status='next'] .door-leaf {
-  border-style: solid;
-  box-shadow: inset 0 0 0 4px #350c094f, 0 0 0 2px #f9c87b5e, 0 0 24px #efb65a8c;
+  box-shadow: inset 0 0 0 3px #511b135e, 0 0 0 2px #f9c87b88, 0 0 29px #f6be67ba;
 }
 
 .door-number {
   font: 400 clamp(1.7rem, 3.45vw, 3.15rem) / 1 Georgia, serif;
   font-variant-numeric: lining-nums;
-  color: #fff0d3;
+  color: #fff3d4;
   text-shadow: 0 2px 7px #040c0d, 0 1px 2px #040c0d;
   backface-visibility: hidden;
 }
@@ -410,11 +465,25 @@
 
 .advent-door[data-opening='true'] .door-well {
   opacity: 1;
-  animation: advent-door-light 560ms ease-out both;
+  animation: advent-door-light calc(var(--journey-duration) * 0.48) ease-out both;
+}
+
+.advent-door[data-opening='true'] .door-well::after {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  box-shadow: 0 0 32px 7px #ffd280ab;
+  content: '';
+  pointer-events: none;
+  animation: advent-door-halo calc(var(--journey-duration) * 0.48) ease-out both;
+}
+
+.advent-calendar[data-entering] .door-leaf {
+  transition: none;
 }
 
 .advent-door[data-opening='true'] .door-leaf {
-  animation: advent-door-open 560ms cubic-bezier(0.24, 0.65, 0.24, 1) both;
+  animation: advent-door-open calc(var(--journey-duration) * 0.5) cubic-bezier(0.27, 0.59, 0.23, 1) both;
 }
 
 .door-spark {
@@ -442,25 +511,91 @@
 }
 
 .advent-door[data-opening='true'] .door-spark {
-  animation: advent-door-spark 460ms 90ms ease-out both;
+  animation: advent-door-spark calc(var(--journey-duration) * 0.5) calc(var(--journey-duration) * 0.05) ease-out both;
 }
 
 @keyframes advent-door-open {
   from { transform: rotateY(-8deg); }
-  82% { transform: rotateY(-114deg); }
   to { transform: rotateY(-108deg); }
 }
 
 @keyframes advent-door-light {
   from { opacity: 0.25; }
-  58% { box-shadow: inset 4px 4px 14px #29150f9e, 0 0 38px 8px #ffd280c9; }
   to { opacity: 1; }
+}
+
+@keyframes advent-door-halo {
+  0%, 100% { opacity: 0; }
+  55% { opacity: 1; }
 }
 
 @keyframes advent-door-spark {
   from { transform: scale(0.2) rotate(-18deg); opacity: 0; }
-  70% { transform: scale(1.14) rotate(7deg); opacity: 1; }
-  to { transform: scale(1) rotate(0); opacity: 0.9; }
+  38% { transform: scale(1.02) rotate(4deg); opacity: 0.9; }
+  60% { transform: scale(0.75) rotate(0); opacity: 0.72; }
+  to { transform: scale(0.42); opacity: 0; }
+}
+
+.door-scene {
+  position: relative;
+}
+
+.door-scene[data-portal] {
+  z-index: 5;
+  animation: enter-room-fade var(--journey-duration) ease-in-out both;
+}
+
+.door-scene[data-portal='doorway'] {
+  animation-name: arrive-behind-door;
+}
+
+.door-scene[data-portal='doorway'] :is(.question-toolbar, .question-heading, .question-reveal) {
+  animation: settle-door-controls var(--journey-duration) ease-out both;
+}
+
+.door-scene[data-portal='doorway']::after {
+  position: fixed;
+  inset: 0;
+  background: radial-gradient(ellipse at center, #f8ca83 0%, #c07b43 46%, #36251a 100%);
+  content: '';
+  pointer-events: none;
+  animation: doorway-glow var(--journey-duration) ease-out both;
+}
+
+@keyframes leave-calendar-heading {
+  0%, 13% { opacity: 1; }
+  51%, 100% { opacity: 0; transform: translateY(-38%); }
+}
+
+@keyframes center-open-door {
+  0%, 12% { translate: 0 0; }
+  59%, 100% { translate: var(--door-travel-x) var(--door-travel-y); }
+}
+
+@keyframes approach-open-door {
+  0%, 12% { scale: 1; }
+  76%, 100% { scale: var(--door-zoom); }
+}
+
+@keyframes enter-room-fade {
+  0%, 24% { opacity: 0; }
+  82%, 100% { opacity: 1; }
+}
+
+@keyframes arrive-behind-door {
+  0%, 59% { opacity: 0; }
+  82%, 100% { opacity: 1; }
+}
+
+@keyframes settle-door-controls {
+  0%, 76% { opacity: 0; }
+  100% { opacity: 1; }
+}
+
+@keyframes doorway-glow {
+  0%, 64% { opacity: 0.95; }
+  77% { opacity: 0.38; }
+  91%, 100% { opacity: 0; }
 }
 
 .calendar-lock-dialog {
@@ -552,9 +687,17 @@
 @media (prefers-reduced-motion: reduce) {
   .advent-calendar .door-leaf,
   .advent-calendar .door-well,
+  .advent-calendar .door-well::after,
   .advent-calendar .door-spark {
     animation-duration: 1ms;
     animation-delay: 0ms;
     transition: none;
+  }
+
+  .advent-calendar[data-entering='doorway'] :is(.calendar-heading, .advent-board),
+  .door-scene[data-portal],
+  .door-scene[data-portal] :is(.question-toolbar, .question-heading, .question-reveal),
+  .door-scene[data-portal]::after {
+    animation-duration: 1ms;
   }
 }

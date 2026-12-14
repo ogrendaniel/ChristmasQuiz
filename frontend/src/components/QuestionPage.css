@@ -13,6 +13,81 @@
   margin-inline: auto;
 }
 
+.door-scene .question-page {
+  background:
+    radial-gradient(ellipse at 50% 31%, #8a54354c, transparent 62%),
+    linear-gradient(180deg, #102123ed 0%, #131f1dda 48%, #101e19a8 100%),
+    url('../assets/advent-village.webp') center bottom / cover no-repeat #1b2b24;
+  color: #fff3dc;
+}
+
+.door-scene .question-page .question-card {
+  padding: clamp(8px, 2vw, 22px) 0 clamp(20px, 4vw, 52px);
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+  animation: none;
+}
+
+.door-scene .question-heading {
+  gap: clamp(8px, 2vw, 18px);
+  color: #ffe8b9;
+  text-shadow: 0 1px 14px #150f0a;
+}
+
+.door-scene .question-heading span {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  color: #efbd78;
+}
+
+.door-scene .question-heading span:first-child::before,
+.door-scene .question-heading span:last-child::after {
+  width: clamp(12px, 6vw, 58px);
+  height: 1px;
+  background: #c9986099;
+  content: '';
+}
+
+.door-scene .question-message {
+  color: #f9e3be;
+  text-shadow: 0 1px 8px #101610;
+}
+
+.door-scene .question-image {
+  border-color: #b99262;
+  background: #282b23;
+  box-shadow: 0 8px 28px #101610ab;
+}
+
+.door-scene .question-images-1 {
+  justify-items: center;
+}
+
+.door-scene .question-images-1 .question-image {
+  width: fit-content;
+  max-width: 100%;
+}
+
+.door-scene .question-images-1 img {
+  width: auto;
+  max-width: 100%;
+  max-height: min(57svh, 520px);
+}
+
+.door-scene .question-player-status {
+  color: #35271e;
+}
+
+.door-scene .question-page :is(.question-back, .question-answer-form button) {
+  border-color: #bd9260;
+}
+
+.door-scene .question-page :is(.question-back, .question-answer-form button, .question-answer-form input):focus-visible {
+  outline-color: #fff1c9;
+}
+
 .question-toolbar {
   position: relative;
   z-index: 1;

@@ -4,6 +4,41 @@ import QuestionPage from './QuestionPage';
 
 jest.mock('../config', () => ({ API_URL: '', fetchAPI: jest.fn(), fetchAuthAPI: jest.fn() }));
 
+test('a saved preview shows the first picture while the second downloads', async () => {
+  const firstUrl = '/api/question-media/first.jpg';
+  const secondUrl = '/api/question-media/second.jpg';
+  let finishSecond;
+  const secondDownload = new Promise(resolve => { finishSecond = resolve; });
+  const originalCreate = URL.createObjectURL;
+  const originalRevoke = URL.revokeObjectURL;
+  URL.createObjectURL = jest.fn().mockReturnValueOnce('blob:first').mockReturnValueOnce('blob:second');
+  URL.revokeObjectURL = jest.fn();
+  fetchAPI.mockImplementation(async url => ({
+    ok: true,
+    blob: () => (url === secondUrl ? secondDownload : Promise.resolve(new Blob())),
+  }));
+
+  const { unmount } = render(<QuestionPage dayNumber={2}
+    previewQuestion={{ question_text: 'What is this?', images: [firstUrl, secondUrl] }} />);
+
+  try {
+    const first = await screen.findByRole('img', { name: 'Question visual 1' });
+    expect(first).toHaveAttribute('src', 'blob:first');
+    expect(screen.getByText('Loading picture 2…')).toBeVisible();
+
+    await act(async () => { finishSecond(new Blob()); });
+    const second = screen.getByRole('img', { name: 'Question visual 2' });
+    expect(second).toHaveAttribute('src', 'blob:second');
+    fireEvent.error(second);
+    expect(screen.getByText('Picture 2 is unavailable.')).toBeVisible();
+    expect(first).toBeVisible();
+  } finally {
+    unmount();
+    URL.createObjectURL = originalCreate;
+    URL.revokeObjectURL = originalRevoke;
+  }
+});
+
 test('players see intro media, then the answer form, and can replay media from a completed door', async () => {
   jest.useFakeTimers();
   let revealed = false;

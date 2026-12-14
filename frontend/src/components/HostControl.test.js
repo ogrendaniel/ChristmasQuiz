@@ -103,3 +103,30 @@ test('the display follows the host and shows answer progress without a reveal bu
     jest.useRealTimers();
   }
 });
+
+test('opening a door keeps the calendar in place while the intro loads and restores door focus on return', async () => {
+  const route = '/api/questions/1?quiz_id=' + quizId;
+  fetchAPI.mockImplementation(async path => reply(path === route
+    ? { question_text: null, images: ['blob:advent-photo'] }
+    : { leaderboard: [], answered_questions: [] }));
+  const { container } = render(<QuizPage quizData={{ quiz_id: quizId }} playerData={{ player_id: 'ada' }} />);
+
+  const door = screen.getByRole('button', { name: 'Open day 1' });
+  door.focus();
+  fireEvent.click(door);
+  const scene = container.querySelector('.door-scene');
+  expect(door).toHaveAttribute('data-opening', 'true');
+  expect(door.closest('main')).toHaveAttribute('inert');
+  expect(scene).toHaveAttribute('inert');
+  expect(await screen.findByAltText('Question visual 1')).toBeInTheDocument();
+
+  fireEvent.animationEnd(door.querySelector('.door-leaf'));
+  expect(door).toBeInTheDocument();
+  fireEvent.animationEnd(scene);
+  expect(door).not.toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'Calendar' })).toHaveFocus();
+  expect(fetchAPI.mock.calls.filter(([path]) => path === route)).toHaveLength(1);
+
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Calendar' })); });
+  expect(screen.getByRole('button', { name: 'Open day 1' })).toHaveFocus();
+});

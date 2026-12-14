@@ -10,6 +10,32 @@ const calendarDays = [
   7, 16, 3, 22, 10, 5,
   20, 12, 18, 24, 9, 14,
 ];
+const doorJourneyDuration = 2240;
+
+function getDoorPortal(board, day) {
+  const bounds = board?.querySelector(`[data-day="${day}"]`)?.getBoundingClientRect();
+  const { clientWidth, clientHeight } = document.documentElement;
+  const viewport = { width: clientWidth, scrollTop: window.scrollY };
+  if (!bounds?.width || !bounds.height) {
+    return { ...viewport, kind: 'fade' };
+  }
+
+  const centerX = bounds.left + bounds.width / 2;
+  const centerY = bounds.top + bounds.height / 2;
+  if (centerX < 0 || centerX > clientWidth || centerY < 0 || centerY > clientHeight) {
+    return { ...viewport, kind: 'fade' };
+  }
+
+  const boardBounds = board.getBoundingClientRect();
+  return {
+    ...viewport,
+    kind: 'doorway',
+    origin: `${centerX - boardBounds.left}px ${centerY - boardBounds.top}px`,
+    travelX: `${clientWidth / 2 - centerX}px`,
+    travelY: `${clientHeight / 2 - centerY}px`,
+    zoom: 1.16 * Math.max(clientWidth / bounds.width, clientHeight / bounds.height),
+  };
+}
 
 function Leaderboard({ entries, playerId }) {
   if (!entries.length) return null;
@@ -30,7 +56,6 @@ function Leaderboard({ entries, playerId }) {
 }
 
 function QuizPage({ quizData, playerData, isHost }) {
-  const [openingDoor, setOpeningDoor] = useState(null);
   const [selection, setSelection] = useState(null);
   const [answeredQuestions, setAnsweredQuestions] = useState([]);
   const [{ leaderboard, completedDays }, setCalendar] = useState({ leaderboard: [], completedDays: {} });
@@ -38,12 +63,15 @@ function QuizPage({ quizData, playerData, isHost }) {
   const [presentation, setPresentation] = useState(null);
   const presentationRevision = useRef(0);
   const lockedDialog = useRef(null);
+  const board = useRef(null);
   const lastOpenedDay = useRef(null);
   const answeredRequest = useRef(null);
   const calendarRequest = useRef(null);
   const quizId = quizData?.quiz_id || playerData?.quiz_id;
   const playerId = playerData?.player_id || playerData?.id;
-  const openingDay = openingDoor?.day ?? null;
+  const portal = selection?.portal;
+  const openingDay = portal ? selection.day : null;
+  const reducedMotion = Boolean(window.matchMedia?.('(prefers-reduced-motion: reduce)').matches);
 
   const refreshAnsweredQuestions = useCallback(async () => {
     if (isHost || !playerId || !quizId) return;
@@ -134,39 +162,43 @@ function QuizPage({ quizData, playerData, isHost }) {
     presentationRevision.current = presentation.revision;
     const day = presentation.day_number;
     if (day === null) {
-      setOpeningDoor(null);
       setSelection(null);
-    } else if (openingDay === day || (selection?.day === day && !selection.mediaOnly)) {
+    } else if (selection?.day === day && !selection.mediaOnly) {
       return;
-    } else if (!selection && !completedDays[day] && !window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
-      setOpeningDoor({ day, status: 'available' });
     } else {
-      setOpeningDoor(null);
       lastOpenedDay.current = day;
-      setSelection({ day, mediaOnly: false });
+      setSelection({
+        day,
+        mediaOnly: false,
+        portal: !selection && !completedDays[day] && !reducedMotion ? getDoorPortal(board.current, day) : null,
+      });
     }
-  }, [presentation, selection, openingDay, completedDays]);
+  }, [presentation, selection, completedDays, reducedMotion]);
 
-  const openDay = (day, status) => {
-    setOpeningDoor(null);
-    if (status === 'answered' || status === 'locked') return;
-    lastOpenedDay.current = day;
-    setSelection({ day, mediaOnly: status === 'media' });
-  };
+  const finishDoorJourney = useCallback(() => {
+    setSelection(current => current?.portal ? { ...current, portal: null } : current);
+  }, []);
+
+  useEffect(() => {
+    if (!portal) return;
+    const timer = setTimeout(finishDoorJourney, doorJourneyDuration + 80);
+    return () => clearTimeout(timer);
+  }, [portal, finishDoorJourney]);
 
   const handleDoorClick = (day, status) => {
-    if (openingDay !== null || status === 'answered') return;
+    if (selection || status === 'answered') return;
 
     if (status === 'locked') {
       setLockedDay(day);
       return;
     }
 
-    if (status === 'media' || status === 'review' || window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
-      openDay(day, status);
-    } else {
-      setOpeningDoor({ day, status });
-    }
+    lastOpenedDay.current = day;
+    setSelection({
+      day,
+      mediaOnly: status === 'media',
+      portal: status === 'media' || status === 'review' || reducedMotion ? null : getDoorPortal(board.current, day),
+    });
   };
 
   const handleBackToCalendar = (answered = false) => {
@@ -190,23 +222,21 @@ function QuizPage({ quizData, playerData, isHost }) {
     return day === 1 || previousDayAnswered ? 'next' : 'locked';
   };
 
-  if (selection) {
-    return (
-      <QuestionPage
-        key={selection.day + ':' + selection.mediaOnly}
-        dayNumber={selection.day}
-        quizData={quizData}
-        playerData={playerData}
-        isHost={isHost}
-        mediaOnly={selection.mediaOnly}
-        onBack={handleBackToCalendar}
-        toolbar={isHost && <Leaderboard entries={leaderboard} />}
-      />
-    );
-  }
-
-  return (
-    <main className="advent-calendar">
+  const calendar = (
+    <main
+      className="advent-calendar"
+      inert={Boolean(portal)}
+      data-entering={portal?.kind}
+      style={portal ? {
+        '--journey-duration': doorJourneyDuration + 'ms',
+        '--calendar-width': portal.width + 'px',
+        '--calendar-top': -portal.scrollTop + 'px',
+        '--door-origin': portal.origin,
+        '--door-travel-x': portal.travelX,
+        '--door-travel-y': portal.travelY,
+        '--door-zoom': portal.zoom,
+      } : undefined}
+    >
       <div className="calendar-shell">
         <header className="calendar-heading">
           {isHost && (
@@ -222,7 +252,7 @@ function QuizPage({ quizData, playerData, isHost }) {
           <Leaderboard entries={leaderboard} playerId={playerId} />
         </header>
 
-        <div className="advent-board" aria-label="Advent doors" role="group">
+        <div ref={board} className="advent-board" aria-label="Advent doors" role="group">
           {calendarDays.map(day => {
             const status = getDoorStatus(day);
             const isAnswered = status === 'answered';
@@ -240,6 +270,7 @@ function QuizPage({ quizData, playerData, isHost }) {
                 key={day}
                 type="button"
                 className="advent-door"
+                data-day={day}
                 data-status={status}
                 data-opening={isOpening}
                 aria-label={label}
@@ -262,11 +293,7 @@ function QuizPage({ quizData, playerData, isHost }) {
                       )}
                     </span>
                     <span className="door-hinge" aria-hidden="true" />
-                    <span
-                      className="door-leaf"
-                      aria-hidden="true"
-                      onAnimationEnd={isOpening ? () => openDay(day, openingDoor.status) : undefined}
-                    >
+                    <span className="door-leaf" aria-hidden="true">
                       <span className="door-number">{day}</span>
                       <span className={isLocked ? 'door-lock' : 'door-knob'} />
                     </span>
@@ -290,6 +317,35 @@ function QuizPage({ quizData, playerData, isHost }) {
         </form>
       </dialog>
     </main>
+  );
+
+  return (
+    <>
+      {(!selection || portal) && calendar}
+      {selection && (
+        <div
+          className="door-scene"
+          data-portal={portal?.kind}
+          inert={Boolean(portal)}
+          style={portal ? { '--journey-duration': doorJourneyDuration + 'ms' } : undefined}
+          onAnimationEnd={portal ? event => {
+            if (event.target === event.currentTarget) finishDoorJourney();
+          } : undefined}
+        >
+          <QuestionPage
+            key={selection.day + ':' + selection.mediaOnly}
+            dayNumber={selection.day}
+            quizData={quizData}
+            playerData={playerData}
+            isHost={isHost}
+            mediaOnly={selection.mediaOnly}
+            entering={Boolean(portal)}
+            onBack={handleBackToCalendar}
+            toolbar={isHost && <Leaderboard entries={leaderboard} />}
+          />
+        </div>
+      )}
+    </>
   );
 }
 

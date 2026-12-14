@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import './QuestionPage.css';
 import { API_URL, fetchAPI, fetchAuthAPI } from '../config';
 
@@ -59,7 +59,51 @@ function QuestionVideo({ url, autoPlay }) {
   );
 }
 
-function QuestionPage({ dayNumber, quizData, playerData, isHost, mediaOnly = false, previewQuestion, onBack, toolbar }) {
+function QuestionPicture({ url, number }) {
+  const [source, setSource] = useState(url.startsWith('blob:') ? url : null);
+  const [failed, setFailed] = useState(false);
+
+  useEffect(() => {
+    if (url.startsWith('blob:')) return;
+
+    const controller = new AbortController();
+    const { signal } = controller;
+    let objectUrl;
+    async function load() {
+      try {
+        // The media proxy may require the headers added by fetchAPI.
+        const response = await fetchAPI(url, { signal });
+        if (response.ok) {
+          const blob = await response.blob();
+          if (!signal.aborted) objectUrl = URL.createObjectURL(blob);
+        }
+      } catch {
+        // A browser image request may still work if the fetch is blocked.
+      }
+      if (!signal.aborted) setSource(objectUrl || url);
+    }
+
+    load();
+    return () => {
+      controller.abort();
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+    };
+  }, [url]);
+
+  return (
+    <div className="question-image">
+      {failed ? (
+        <p className="question-message" role="status">Picture {number} is unavailable.</p>
+      ) : source ? (
+        <img src={source} alt={`Question visual ${number}`} decoding="async" onError={() => setFailed(true)} />
+      ) : (
+        <p className="question-message" role="status">Loading picture {number}…</p>
+      )}
+    </div>
+  );
+}
+
+function QuestionPage({ dayNumber, quizData, playerData, isHost, mediaOnly = false, entering = false, previewQuestion, onBack, toolbar }) {
   const [liveQuestion, setLiveQuestion] = useState(null);
   const [previewRevealed, setPreviewRevealed] = useState(false);
   const [answer, setAnswer] = useState('');
@@ -67,9 +111,9 @@ function QuestionPage({ dayNumber, quizData, playerData, isHost, mediaOnly = fal
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState('');
   const [result, setResult] = useState(null);
-  const [imageUrls, setImageUrls] = useState([]);
   const [playerStatus, setPlayerStatus] = useState([]);
   const resultDialog = useRef(null);
+  const backButton = useRef(null);
   const questionHeading = useRef(null);
   const focusOnReveal = useRef(false);
   const quizId = quizData?.quiz_id || playerData?.quiz_id;
@@ -82,6 +126,14 @@ function QuestionPage({ dayNumber, quizData, playerData, isHost, mediaOnly = fal
   const images = showMedia ? question?.images : undefined;
   const videoUrl = showMedia ? question?.video_url : undefined;
   const Page = isPreview ? 'div' : 'main';
+
+  useLayoutEffect(() => {
+    if (!isPreview && document.scrollingElement) document.scrollingElement.scrollTop = 0;
+  }, [isPreview]);
+
+  useLayoutEffect(() => {
+    if (!isPreview && !entering) backButton.current?.focus({ preventScroll: true });
+  }, [isPreview, entering]);
 
   useEffect(() => {
     if (isPreview) return;
@@ -105,41 +157,6 @@ function QuestionPage({ dayNumber, quizData, playerData, isHost, mediaOnly = fal
     fetchQuestion();
     return () => controller.abort();
   }, [isPreview, questionUrl]);
-
-  useEffect(() => {
-    if (!images?.length) {
-      setImageUrls([]);
-      return;
-    }
-
-    const controller = new AbortController();
-    const { signal } = controller;
-    const objectUrls = [];
-    const loadImage = async (imageUrl) => {
-      if (imageUrl.startsWith('blob:')) return imageUrl;
-      try {
-        // Fetch as a blob so fetchAPI can add the ngrok header.
-        const response = await fetchAPI(imageUrl, { signal });
-        if (!response.ok) return imageUrl;
-        const blob = await response.blob();
-        if (signal.aborted) return null;
-
-        const url = URL.createObjectURL(blob);
-        objectUrls.push(url);
-        return url;
-      } catch {
-        return signal.aborted ? null : imageUrl;
-      }
-    };
-
-    Promise.all(images.map(loadImage)).then(urls => {
-      if (!signal.aborted) setImageUrls(urls.filter(Boolean));
-    });
-    return () => {
-      controller.abort();
-      objectUrls.forEach(url => URL.revokeObjectURL(url));
-    };
-  }, [images]);
 
   useEffect(() => {
     if (isPreview || mediaOnly || questionText !== null) return;
@@ -244,14 +261,14 @@ function QuestionPage({ dayNumber, quizData, playerData, isHost, mediaOnly = fal
     }
   };
 
-  const imageCount = imageUrls.length;
+  const imageCount = images?.length || 0;
 
   return (
     <Page className={'question-page' + (isPreview ? ' question-page-preview' : isHost && isRevealed ? ' question-display-revealed' : '')}>
       <div className="question-shell">
         {!isPreview && (
           <header className="question-toolbar">
-            <button type="button" className="question-back" onClick={() => onBack()} autoFocus>
+            <button type="button" className="question-back" ref={backButton} onClick={() => onBack()}>
               <span aria-hidden="true">←</span> Calendar
             </button>
             {toolbar}
@@ -277,11 +294,7 @@ function QuestionPage({ dayNumber, quizData, playerData, isHost, mediaOnly = fal
                   {videoUrl && <QuestionVideo url={videoUrl} autoPlay={mediaOnly} />}
                   {imageCount > 0 && (
                     <div className={`question-images question-images-${imageCount}`}>
-                      {imageUrls.map((imageUrl, index) => (
-                        <div key={imageUrl} className="question-image">
-                          <img src={imageUrl} alt={`Question visual ${index + 1}`} />
-                        </div>
-                      ))}
+                      {images.map((url, index) => <QuestionPicture key={`${index}:${url}`} url={url} number={index + 1} />)}
                     </div>
                   )}
                 </div>
